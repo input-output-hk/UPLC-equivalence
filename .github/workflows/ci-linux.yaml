@@ -38,6 +38,14 @@ jobs:
           echo "$RUNNER_TEMP/$archive/bin" >> "$GITHUB_PATH"
 
       - name: Run Lean and CLI integration tests
+        env:
+          LEAN_CC: /usr/bin/gcc
         run: |
+          # Link Lean's bundled C++ and libuv archives with the system compiler.
+          lean_libs="$(lean --print-prefix)/lib"
+          link_dir="$RUNNER_TEMP/lean-link-libs"
+          mkdir -p "$link_dir"
+          ln -s "$lean_libs/libc++.a" "$lean_libs/libc++abi.a" "$lean_libs/libuv.a" "$link_dir/"
+          export LIBRARY_PATH="$link_dir${LIBRARY_PATH:+:$LIBRARY_PATH}"
           ulimit -s 65536
           make check_equivalence

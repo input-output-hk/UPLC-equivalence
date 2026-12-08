@@ -9,7 +9,7 @@ set_option stderrAsMessages false
 -- Invalid fees are excluded by the symbolic ledger premise. Valid fee/treasury
 -- changes remain observable and must also pass independent native replay.
 #eval show IO Unit from do
-  let selected := { config with inputs := "valid-context" }
+  let selected := { config with inputs := "valid-context", solverJobs := 2 }
   let fee := s!"[(builtin unIData) {contextFieldTerm [0, 3]}]"
   let negative := rejectIf s!"[[(builtin lessThanInteger) {fee}] (con integer 0)]"
   let baseline ← comparePrograms negative "(lam c (con unit ()))" selected

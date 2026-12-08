@@ -13,6 +13,7 @@ private def settings : Config := {
   maxInputs := 1
   maxOutputs := 1
   maxSigners := 0
+  solverJobs := 2
   wallTimeout := 90 }
 
 -- The withdrawal side of a forwarding validator expects a zero-ADA withdrawal

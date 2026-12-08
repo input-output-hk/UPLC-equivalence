@@ -1,0 +1,43 @@
+name: ci-linux
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Lean
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Install Z3
+        shell: bash
+        run: |
+          archive=z3-5.4.0-x64-glibc-2.39
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/Z3Prover/z3/releases/download/z3-5.4.0/$archive.zip" \
+            -o "$RUNNER_TEMP/$archive.zip"
+          unzip -q "$RUNNER_TEMP/$archive.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$archive/bin" >> "$GITHUB_PATH"
+
+      - name: Run Lean and CLI integration tests
+        run: |
+          ulimit -s 65536
+          make check_equivalence

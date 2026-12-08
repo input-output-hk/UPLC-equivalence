@@ -151,8 +151,9 @@ def settings : Support.Config := {
 -- The real Fibonacci implementations agree on their 1000-step observations.
 -- Successful concrete runs rule out an entirely empty observation domain.
 #eval show IO Unit from do
-  let paths := #["Tests/Functions/Fibonacci/fibonacci_naive.flat",
-    "Tests/Functions/Fibonacci/fibonacci_size.flat"]
+  let fixtures : System.FilePath := ".lake/packages/CardanoLedgerApi/Tests/Functions/Fibonacci"
+  let paths := #[(fixtures / "fibonacci_naive.flat").toString,
+    (fixtures / "fibonacci_size.flat").toString]
   let c := { settings with
     scripts := paths
     bounded := true

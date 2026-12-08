@@ -191,7 +191,8 @@ def main():
                "worker_source_sha256": sha(Path(__file__).with_name("CorpusWorker.lean")),
                "git_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                "dependencies": {name: {"revision": subprocess.check_output(["git", "-C", str(ROOT / '.lake/packages' / name), "rev-parse", "HEAD"], text=True).strip(),
-                                        "diff": subprocess.check_output(["git", "-C", str(ROOT / '.lake/packages' / name), "diff"], text=True)} for name in ["Blaster", "PlutusCore"]},
+                                        "diff": subprocess.check_output(["git", "-C", str(ROOT / '.lake/packages' / name), "diff"], text=True)}
+                                for name in ["Blaster", "CardanoLedgerApi", "PlutusCore"]},
                "platform": platform.platform(),
                "wall_seconds": "inf" if args.wall_timeout == float("inf") else args.wall_timeout,
                "steps": args.steps,

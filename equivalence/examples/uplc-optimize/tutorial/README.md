@@ -20,8 +20,8 @@ on `PATH`, as described in the repository's
 Then run:
 
 ```sh
-git clone https://github.com/input-output-hk/CardanoLedgerApiBlaster.git
-cd CardanoLedgerApiBlaster
+git clone https://github.com/input-output-hk/UPLC-equivalence.git
+cd UPLC-equivalence
 lake build uplc_equiv
 ```
 

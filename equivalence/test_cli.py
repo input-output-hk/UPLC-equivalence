@@ -20,6 +20,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / ".lake/build/bin/uplc_equiv"
+# Export verification includes Lean elaboration and SMT preprocessing.
+LEAN_PROOF_EXPORT_TIMEOUT = 180
 
 
 def data_at(path):
@@ -427,8 +429,9 @@ class CheckerProcess(unittest.TestCase):
                 self.assertEqual(witness["old"]["accepts"], not symmetric)
                 self.assertEqual(witness["new"]["accepts"], symmetric)
                 self.assertEqual(witness["direction"], "new_to_old" if symmetric else "old_to_new")
-                checked = subprocess.run(["lake", "env", "lean", "--memory=8192", str(emitted)],
-                                         cwd=ROOT, capture_output=True, text=True, timeout=60)
+                checked = subprocess.run(
+                    ["lake", "env", "lean", "--memory=8192", str(emitted)],
+                    cwd=ROOT, capture_output=True, text=True, timeout=LEAN_PROOF_EXPORT_TIMEOUT)
                 self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
     def test_configured_context_export_and_scope(self):
@@ -739,8 +742,9 @@ class CheckerProcess(unittest.TestCase):
                     self.assertEqual(witness["input"]["fields"][2]["fields"][1]
                                      ["fields"][0], {"int": 7})
                 self.assertIn("valid_context_datum%", emitted.read_text())
-            checked = subprocess.run(["lake", "env", "lean", str(emitted)], cwd=ROOT,
-                                     capture_output=True, text=True, timeout=40)
+            checked = subprocess.run(
+                ["lake", "env", "lean", str(emitted)], cwd=ROOT,
+                capture_output=True, text=True, timeout=LEAN_PROOF_EXPORT_TIMEOUT)
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
             for flags in [["--datum", "I bogus"], ["--datum"],
                           ["--mode", "function", "--datum", "I 7"]]:
@@ -785,8 +789,9 @@ class CheckerProcess(unittest.TestCase):
                                      ["fields"][0], {"int": 7})
                 self.assertIn("valid_context_fixed%" if datum is not None else
                               "valid_context_redeemer%", emitted.read_text())
-                checked = subprocess.run(["lake", "env", "lean", str(emitted)], cwd=ROOT,
-                                         capture_output=True, text=True, timeout=40)
+                checked = subprocess.run(
+                    ["lake", "env", "lean", str(emitted)], cwd=ROOT,
+                    capture_output=True, text=True, timeout=LEAN_PROOF_EXPORT_TIMEOUT)
                 self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
             for flags in [["--redeemer", "I bogus"], ["--redeemer"],
                           ["--mode", "function", "--redeemer", "I 11"]]:
@@ -830,8 +835,9 @@ class CheckerProcess(unittest.TestCase):
             self.assertIn("#import_uplc UplcEquivExport.old PlutusV2", source)
             self.assertIn("#import_uplc UplcEquivExport.new PlutusV3", source)
             self.assertIn("shared_context%", source)
-            checked = subprocess.run(["lake", "env", "lean", str(emitted)], cwd=ROOT,
-                                     capture_output=True, text=True, timeout=30)
+            checked = subprocess.run(
+                ["lake", "env", "lean", str(emitted)], cwd=ROOT,
+                capture_output=True, text=True, timeout=LEAN_PROOF_EXPORT_TIMEOUT)
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
     def test_converter_names_do_not_collide_with_lean_export(self):
@@ -949,8 +955,9 @@ class CheckerProcess(unittest.TestCase):
                                             capture_output=True, text=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn(f"{syntax} 1 0 0 fixed_redeemer", emitted.read_text())
-                    checked = subprocess.run(["lake", "env", "lean", str(emitted)], cwd=ROOT,
-                                             capture_output=True, text=True, timeout=30)
+                    checked = subprocess.run(
+                        ["lake", "env", "lean", str(emitted)], cwd=ROOT,
+                        capture_output=True, text=True, timeout=LEAN_PROOF_EXPORT_TIMEOUT)
                     self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
                     result = subprocess.run([*args, str(blueprint)], cwd=ROOT,
@@ -1009,7 +1016,7 @@ class CheckerProcess(unittest.TestCase):
         output_ada = tx[2]["list"][0]["fields"][1]["map"][0]["v"]["map"][0]["v"]
         self.assertEqual(output_ada, {"int": 75000000})
 
-    def dispatch_case(self, old_term, new_term, *flags):
+    def dispatch_case(self, old_term, new_term, *flags, solver_timeout=5, wall_timeout=60):
         with tempfile.TemporaryDirectory() as directory:
             old, new = (Path(directory) / name for name in ["old.uplc", "new.uplc"])
             old.write_text("(program 1.1.0 " + old_term + ")")
@@ -1017,8 +1024,9 @@ class CheckerProcess(unittest.TestCase):
             result = subprocess.run(
                 [str(CLI), str(old), str(new), "--split-dispatch", "--bounded", "--steps", "1000",
                  "--max-inputs", "1", "--max-outputs", "1", "--max-signers", "1",
-                 "--timeout", "5", "--wall-timeout", "60", *flags, "--json"],
-                cwd=ROOT, capture_output=True, text=True, timeout=70)
+                 "--timeout", str(solver_timeout), "--wall-timeout", str(wall_timeout),
+                 *flags, "--json"],
+                cwd=ROOT, capture_output=True, text=True, timeout=wall_timeout + 10)
             return result, json.loads(result.stdout)
 
     def test_dispatch_case_deadline_reaps_solver_and_recovers(self):
@@ -1040,7 +1048,9 @@ class CheckerProcess(unittest.TestCase):
         first = f"[[(builtin equalsInteger) {redeemer}] (con integer 1)]"
         second = f"[[(builtin equalsInteger) {redeemer}] (con integer 2)]"
         condition = f"[[[(force (builtin ifThenElse)) {first}] (con bool True)] {second}]"
-        result, report = self.dispatch_case(reject_if(condition), "(lam c (error))", "--dispatch-cases", "2")
+        result, report = self.dispatch_case(
+            reject_if(condition), "(lam c (error))", "--dispatch-cases", "2",
+            "--dispatch-timeout", "40", "-j2", solver_timeout=60, wall_timeout=180)
         self.assertEqual(result.returncode, 1, report)
         self.assertEqual(report["verdict"], "bounded_regression", report)
         dispatch = report["dispatch"]

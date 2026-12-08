@@ -28,7 +28,7 @@ lean_lib UplcEquivalence where
 @[default_target]
 lean_exe uplc_equiv where
   srcDir := "equivalence"
-  root := `Equivalence.Cli
+  root := `UplcEquivMain
   -- Blaster evaluates Lean expressions in the native worker process.
   supportInterpreter := true
 

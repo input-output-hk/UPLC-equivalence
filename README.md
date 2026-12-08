@@ -1,9 +1,10 @@
 # UPLC equivalence checker
 
-`uplc_equiv` compares UPLC programs from optimizers, compiler versions or different
-implementations. It can prove the requested relationship within a declared input
-domain and execution limits, or find a counterexample and replay both programs on
-that input.
+The UPLC equivalence checker from Input Output Group (IOG) compares two Untyped
+Plutus Core (UPLC) programs produced by different compilers, optimizer versions,
+or implementations. Use `uplc_equiv` to check whether a new validator preserves
+acceptance or whether two functions produce the same outcomes. The checker uses
+symbolic inputs and replays concrete counterexamples on both programs.
 
 ## Build the checker
 
@@ -23,7 +24,21 @@ lake build uplc_equiv
 On Linux, if Lean's bundled Clang crashes while compiling Blaster, run
 `ulimit -s 65536` in the same shell and retry the build.
 
-You can run the checked-in examples with the checker alone.
+## Run a first comparison
+
+Compare an integer function with its historical optimizer output using the
+checked-in fixtures.
+
+```sh
+lake exe uplc_equiv \
+  equivalence/examples/uplc-optimize/choose-list-empty.uplc \
+  equivalence/examples/uplc-optimize/choose-list-empty-opt.uplc \
+  --mode function --json
+```
+
+Expect `inequivalent` and exit code `1`. The checker replays input `0`. The
+original program fails with division by zero, and the optimized program returns
+`7`. The JSON report records both outcomes.
 
 ## Cross-compiler escrow counterexample
 
@@ -37,17 +52,13 @@ lake exe uplc_equiv \
   --bounded --max-inputs 1 --max-outputs 1
 ```
 
-Expect **`bounded_regression`** and exit status **1**. A reference run discovers
+Expect **`bounded_regression`** and exit code **1**. A reference run finds
 an output of **75,000,000 lovelace (75 ADA)** from a symbolic context. The
 reported context passes ledger-model validation, and native replay confirms both
 outcomes.
 
-The escrow walkthrough explains the counterexample and historical scenario.
-[Escrow walkthrough](equivalence/examples/two_party_escrow_old/README.md)
-
-The optimizer regression tutorial shows how to detect a faulty optimization of
-a V3 validator and verify the corrected output at the same limits.
-[Optimizer regression tutorial](equivalence/examples/uplc-optimize/tutorial/README.md)
+- Explore the transaction and its replay. [Escrow walkthrough](equivalence/examples/two_party_escrow_old/README.md)
+- Compare the original, historical, and corrected optimizer outputs. [Optimizer regression tutorial](equivalence/examples/uplc-optimize/tutorial/README.md)
 
 ## Compare your own programs
 
@@ -119,8 +130,8 @@ For slow solver searches, `-j4` races four Z3 workers with different seeds.
 during solver searches. `--split-dispatch` can discover datum and redeemer cases
 and check them separately, with full-domain fallback when needed.
 
-See the [complete CLI reference](equivalence/README.md) for every option, supported
-encoding, Data syntax, dispatch settings and detailed comparison semantics.
+The CLI reference covers supported encodings, Data syntax, dispatch settings, and
+comparison semantics. [CLI reference](equivalence/README.md)
 
 ## Read the result
 
@@ -135,11 +146,13 @@ encoding, Data syntax, dispatch settings and detailed comparison semantics.
 A positive validator verdict requires a concrete OLD-accepting witness as well
 as successful preservation queries.
 
-Progress goes to stderr and the final report goes to stdout. Counterexamples show
-both outcomes and a readable context with datum, redeemer, inputs, outputs and
-ADA amounts. Add `--json` for machine-readable results or `--emit-lean FILE` to
-export the queries. Verification relies on Blaster's SMT results. Establishing
-on-chain reachability requires evidence beyond the ledger model.
+Progress goes to stderr, and the final report goes to stdout. For a validator
+counterexample, the report includes both outcomes and a readable context with
+the datum, redeemer, transaction inputs and outputs, and ADA amounts. Use
+`--json` for machine-readable results or `--emit-lean FILE` to export the
+queries. Positive results rely on Blaster's SMT solver results and apply within
+the stated domain and execution limits. A ledger-model-valid counterexample may
+require additional evidence to establish on-chain reachability.
 
 ## Library API
 
@@ -158,6 +171,12 @@ make check_equivalence
 ```
 
 This checks the solver prerequisites, rebuilds the CLI and library, and runs the
-Lean and Python integration tests, including the optimizer tutorial fixtures.
-For performance measurements over the collected examples, see the
-[corpus benchmarking guide](equivalence/benchmarks/CORPUS.md).
+Lean tests, Python CLI tests, and corpus harness tests. For performance
+measurements, see the guide to running the collected examples. [Corpus benchmarking guide](equivalence/benchmarks/CORPUS.md)
+
+## Contributing and license
+
+The contribution guide covers local checks, reproducible reports, and dependency
+changes. [Contributing guide](CONTRIBUTING.md)
+
+The project is licensed under the Apache License, Version 2.0. [License](LICENSE)

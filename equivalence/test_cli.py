@@ -487,6 +487,7 @@ class CheckerProcess(unittest.TestCase):
                     path.write_text("(program 1.1.0 (lam c (con unit ())))")
                 result = subprocess.run([str(CLI), str(old), str(new), "--format", "textual",
                     "--inputs", "valid-context",
+                    "--max-inputs", "1", "--max-outputs", "1", "--max-signers", "1",
                     "--budget", "100000000", "1000000", "--wall-timeout", "30",
                     *(["--equivalence"] if symmetric else []),
                     "--emit-lean", str(emitted), "--json"],

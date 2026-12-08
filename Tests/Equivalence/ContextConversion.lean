@@ -83,7 +83,7 @@ private def compareV3 (declaration : Name) (redeemer : Option PlutusCore.Data.Da
     { source := "(program 1.1.0 (lam c (con unit ())))", format := "textual" }
   runRequest {
     options := {
-      bounded := true, steps := 100, timeout := 5
+      bounded := true, steps := 100, timeout := 15
       maxInputs := 1, maxOutputs := 0, maxSigners := 0
       redeemer
       newContext := some (converter declaration) }

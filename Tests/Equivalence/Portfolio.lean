@@ -8,7 +8,8 @@ open Support Lean
 #eval do
   for n in ([-42, 987654321012345678901234567890] : List Int) do
     let old := rejectIf s!"[[(builtin equalsData) {datumTerm}] (con data (I {n}))]"
-    let report ← comparePrograms old "(lam n (con unit ()))" { config with solverJobs := 2 }
+    let report ← comparePrograms old "(lam n (con unit ()))"
+      { config with solverJobs := 2, timeout := 60, wallTimeout := 240 }
     verdict report "inequivalent"
     expect report ["solver_workers"] (2 : Nat)
     let w ← witness report

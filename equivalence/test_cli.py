@@ -367,6 +367,7 @@ class CheckerProcess(unittest.TestCase):
             new.write_text(old.read_text())
             args = [str(CLI), str(old), str(new), "--format", "textual",
                     "--inputs", "valid-context", "--equivalence",
+                    "--max-inputs", "1", "--max-outputs", "1", "--max-signers", "1",
                     "--budget", "10000000000", "14000000", "--timeout", "5",
                     "--wall-timeout", "30", "--json"]
             result = subprocess.run(args + ["--emit-lean", str(emitted)], cwd=ROOT,

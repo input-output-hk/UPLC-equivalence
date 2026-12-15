@@ -4,6 +4,8 @@ import PlutusCore.UPLC
 namespace Equivalence.Examples.Ecd
 open PlutusCore.UPLC.PlutusScript (PlutusScript)
 
+#import_uplc Aiken_1_1_19_SjoerdVisscher_euclid PlutusV3 single_cbor_hex "equivalence/examples/ecd/Aiken_1.1.19_SjoerdVisscher_euclid.cbor_hex"
+#import_uplc Aiken_1_1_19_SjoerdVisscher_paired PlutusV3 single_cbor_hex "equivalence/examples/ecd/Aiken_1.1.19_SjoerdVisscher_paired.cbor_hex"
 #import_uplc Plinth_1_45_0_0_Unisay PlutusV3 single_cbor_hex "equivalence/examples/ecd/Plinth_1.45.0.0_Unisay.cbor_hex"
 #import_uplc Plinth_1_61_0_0_Unisay PlutusV3 single_cbor_hex "equivalence/examples/ecd/Plinth_1.61.0.0_Unisay.cbor_hex"
 #import_uplc Plinth_1_64_0_0_Unisay PlutusV3 single_cbor_hex "equivalence/examples/ecd/Plinth_1.64.0.0_Unisay.cbor_hex"
@@ -14,6 +16,8 @@ open PlutusCore.UPLC.PlutusScript (PlutusScript)
 
 /-- All submissions of this scenario, paired with their UPLC-CAPE submission name. -/
 def scripts : Array (String × PlutusScript) := #[
+  ("Aiken_1.1.19_SjoerdVisscher_euclid", Aiken_1_1_19_SjoerdVisscher_euclid),
+  ("Aiken_1.1.19_SjoerdVisscher_paired", Aiken_1_1_19_SjoerdVisscher_paired),
   ("Plinth_1.45.0.0_Unisay", Plinth_1_45_0_0_Unisay),
   ("Plinth_1.61.0.0_Unisay", Plinth_1_61_0_0_Unisay),
   ("Plinth_1.64.0.0_Unisay", Plinth_1_64_0_0_Unisay),

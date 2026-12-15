@@ -4,11 +4,14 @@ import PlutusCore.UPLC
 namespace Equivalence.Examples.FactorialNaiveRecursion
 open PlutusCore.UPLC.PlutusScript (PlutusScript)
 
+#import_uplc Aiken_1_1_19_SjoerdVisscher_direct PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/Aiken_1.1.19_SjoerdVisscher_direct.cbor_hex"
+#import_uplc Aiken_1_1_19_SjoerdVisscher_higher_order PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/Aiken_1.1.19_SjoerdVisscher_higher-order.cbor_hex"
 #import_uplc OpShin_0_26_1_nielstron PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/OpShin_0.26.1_nielstron.cbor_hex"
 #import_uplc OpShin_1_0_0_nielstron PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/OpShin_1.0.0_nielstron.cbor_hex"
 #import_uplc Pebble_0_1_2_michele_nuzzi PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/Pebble_0.1.2_michele-nuzzi.cbor_hex"
 #import_uplc Pebble_0_4_4_michele_nuzzi PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/Pebble_0.4.4_michele-nuzzi.cbor_hex"
 #import_uplc Pebble_0_5_0_michele_nuzzi PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/Pebble_0.5.0_michele-nuzzi.cbor_hex"
+#import_uplc Pebble_0_6_0_michele_nuzzi PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/Pebble_0.6.0_michele-nuzzi.cbor_hex"
 #import_uplc Plinth_1_45_0_0_Unisay PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/Plinth_1.45.0.0_Unisay.cbor_hex"
 #import_uplc Plinth_1_61_0_0_Unisay PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/Plinth_1.61.0.0_Unisay.cbor_hex"
 #import_uplc Plinth_1_64_0_0_Unisay PlutusV3 single_cbor_hex "equivalence/examples/factorial_naive_recursion/Plinth_1.64.0.0_Unisay.cbor_hex"
@@ -25,11 +28,14 @@ open PlutusCore.UPLC.PlutusScript (PlutusScript)
 
 /-- All submissions of this scenario, paired with their UPLC-CAPE submission name. -/
 def scripts : Array (String × PlutusScript) := #[
+  ("Aiken_1.1.19_SjoerdVisscher_direct", Aiken_1_1_19_SjoerdVisscher_direct),
+  ("Aiken_1.1.19_SjoerdVisscher_higher-order", Aiken_1_1_19_SjoerdVisscher_higher_order),
   ("OpShin_0.26.1_nielstron", OpShin_0_26_1_nielstron),
   ("OpShin_1.0.0_nielstron", OpShin_1_0_0_nielstron),
   ("Pebble_0.1.2_michele-nuzzi", Pebble_0_1_2_michele_nuzzi),
   ("Pebble_0.4.4_michele-nuzzi", Pebble_0_4_4_michele_nuzzi),
   ("Pebble_0.5.0_michele-nuzzi", Pebble_0_5_0_michele_nuzzi),
+  ("Pebble_0.6.0_michele-nuzzi", Pebble_0_6_0_michele_nuzzi),
   ("Plinth_1.45.0.0_Unisay", Plinth_1_45_0_0_Unisay),
   ("Plinth_1.61.0.0_Unisay", Plinth_1_61_0_0_Unisay),
   ("Plinth_1.64.0.0_Unisay", Plinth_1_64_0_0_Unisay),

@@ -4,6 +4,10 @@ import PlutusCore.UPLC
 namespace Equivalence.Examples.Factorial
 open PlutusCore.UPLC.PlutusScript (PlutusScript)
 
+#import_uplc Aiken_1_1_19_SjoerdVisscher_balanced PlutusV3 single_cbor_hex "equivalence/examples/factorial/Aiken_1.1.19_SjoerdVisscher_balanced.cbor_hex"
+#import_uplc Aiken_1_1_19_SjoerdVisscher_tail PlutusV3 single_cbor_hex "equivalence/examples/factorial/Aiken_1.1.19_SjoerdVisscher_tail.cbor_hex"
+#import_uplc Pebble_0_5_0_michele_nuzzi PlutusV3 single_cbor_hex "equivalence/examples/factorial/Pebble_0.5.0_michele-nuzzi.cbor_hex"
+#import_uplc Pebble_0_6_0_michele_nuzzi PlutusV3 single_cbor_hex "equivalence/examples/factorial/Pebble_0.6.0_michele-nuzzi.cbor_hex"
 #import_uplc Plutarch_1_11_0_SeungheonOh_exbudget PlutusV3 single_cbor_hex "equivalence/examples/factorial/Plutarch_1.11.0_SeungheonOh_exbudget.cbor_hex"
 #import_uplc Plutarch_1_11_0_SeungheonOh_size PlutusV3 single_cbor_hex "equivalence/examples/factorial/Plutarch_1.11.0_SeungheonOh_size.cbor_hex"
 #import_uplc Scalus_0_12_1_Unisay PlutusV3 single_cbor_hex "equivalence/examples/factorial/Scalus_0.12.1_Unisay.cbor_hex"
@@ -13,6 +17,10 @@ open PlutusCore.UPLC.PlutusScript (PlutusScript)
 
 /-- All submissions of this scenario, paired with their UPLC-CAPE submission name. -/
 def scripts : Array (String × PlutusScript) := #[
+  ("Aiken_1.1.19_SjoerdVisscher_balanced", Aiken_1_1_19_SjoerdVisscher_balanced),
+  ("Aiken_1.1.19_SjoerdVisscher_tail", Aiken_1_1_19_SjoerdVisscher_tail),
+  ("Pebble_0.5.0_michele-nuzzi", Pebble_0_5_0_michele_nuzzi),
+  ("Pebble_0.6.0_michele-nuzzi", Pebble_0_6_0_michele_nuzzi),
   ("Plutarch_1.11.0_SeungheonOh_exbudget", Plutarch_1_11_0_SeungheonOh_exbudget),
   ("Plutarch_1.11.0_SeungheonOh_size", Plutarch_1_11_0_SeungheonOh_size),
   ("Scalus_0.12.1_Unisay", Scalus_0_12_1_Unisay),

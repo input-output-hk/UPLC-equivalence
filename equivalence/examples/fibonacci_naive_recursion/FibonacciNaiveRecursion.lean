@@ -9,6 +9,7 @@ open PlutusCore.UPLC.PlutusScript (PlutusScript)
 #import_uplc Pebble_0_1_2_michele_nuzzi PlutusV3 single_cbor_hex "equivalence/examples/fibonacci_naive_recursion/Pebble_0.1.2_michele-nuzzi.cbor_hex"
 #import_uplc Pebble_0_4_4_michele_nuzzi PlutusV3 single_cbor_hex "equivalence/examples/fibonacci_naive_recursion/Pebble_0.4.4_michele-nuzzi.cbor_hex"
 #import_uplc Pebble_0_5_0_michele_nuzzi PlutusV3 single_cbor_hex "equivalence/examples/fibonacci_naive_recursion/Pebble_0.5.0_michele-nuzzi.cbor_hex"
+#import_uplc Pebble_0_6_0_michele_nuzzi PlutusV3 single_cbor_hex "equivalence/examples/fibonacci_naive_recursion/Pebble_0.6.0_michele-nuzzi.cbor_hex"
 #import_uplc Plinth_1_45_0_0_Unisay PlutusV3 single_cbor_hex "equivalence/examples/fibonacci_naive_recursion/Plinth_1.45.0.0_Unisay.cbor_hex"
 #import_uplc Plinth_1_61_0_0_Unisay PlutusV3 single_cbor_hex "equivalence/examples/fibonacci_naive_recursion/Plinth_1.61.0.0_Unisay.cbor_hex"
 #import_uplc Plinth_1_64_0_0_Unisay PlutusV3 single_cbor_hex "equivalence/examples/fibonacci_naive_recursion/Plinth_1.64.0.0_Unisay.cbor_hex"
@@ -30,6 +31,7 @@ def scripts : Array (String × PlutusScript) := #[
   ("Pebble_0.1.2_michele-nuzzi", Pebble_0_1_2_michele_nuzzi),
   ("Pebble_0.4.4_michele-nuzzi", Pebble_0_4_4_michele_nuzzi),
   ("Pebble_0.5.0_michele-nuzzi", Pebble_0_5_0_michele_nuzzi),
+  ("Pebble_0.6.0_michele-nuzzi", Pebble_0_6_0_michele_nuzzi),
   ("Plinth_1.45.0.0_Unisay", Plinth_1_45_0_0_Unisay),
   ("Plinth_1.61.0.0_Unisay", Plinth_1_61_0_0_Unisay),
   ("Plinth_1.64.0.0_Unisay", Plinth_1_64_0_0_Unisay),

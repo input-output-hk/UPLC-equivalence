@@ -65,6 +65,36 @@ def same : Result → Result → Option Bool
   | .success _ _, .error | .error, .success _ _ => some false
   | _, _ => none
 
+/-- Equal balances justify resuming identical machines. Exhausting the
+execution budget supplies no such witness. Completed constants still use
+normalized equality regardless of what they cost. -/
+def budgetedSame (old new : Acceptance.Execution) : Prop :=
+  match old, new with
+  | .paused a left, .paused b right => a = b ∧ left = right
+  | .finished (.success a left), .finished (.success b right) =>
+    same old.result new.result = some true ∨ (a = b ∧ left = right)
+  | _, _ => same old.result new.result = some true
+
+/-- Equal residual states have the same future under deterministic, uncosted
+execution. This can establish agreement without establishing termination. -/
+def strict (variant : PlutusCore.Default.BuiltinSemanticsVariant) (a b : State) (steps : Nat) : Prop :=
+  let left := runStepsPreservingState variant a steps
+  let right := runStepsPreservingState variant b steps
+  left = right ∨ same (run variant left 0) (run variant right 0) = some true
+
+private theorem resume_run (variant : PlutusCore.Default.BuiltinSemanticsVariant) (state : State)
+    (n m : Nat) : run variant (runStepsPreservingState variant state n) m = run variant state (n + m) := by
+  induction n generalizing state with
+  | zero => cases state <;> simp [runStepsPreservingState]
+  | succ n ih =>
+    rw [Nat.succ_add]
+    cases state <;> simp [runStepsPreservingState, run, ih]
+
+theorem sameFuture (variant : PlutusCore.Default.BuiltinSemanticsVariant) (a b : State)
+    (n : Nat) (h : runStepsPreservingState variant a n = runStepsPreservingState variant b n)
+    (m : Nat) : run variant a (n + m) = run variant b (n + m) := by
+  rw [← resume_run, ← resume_run, h]
+
 /-- A bounded observation deliberately merges every execution that fails to
     produce a constant: errors, other return values and exhausted limits. -/
 def observation : Result → Option Const

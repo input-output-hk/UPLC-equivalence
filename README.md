@@ -96,8 +96,10 @@ The CLI recognizes textual `.uplc` files and CIP-57 JSON blueprints such as
 `plutus.json`. Other paths default to single-CBOR hex. If a blueprint contains
 several compiled validators, use `--validator-old` or `--validator-new` to select
 one by ID or title.
-Strict function mode already checks equality of outcomes. Its bounded mode instead
-preserves observed OLD constants unless `--equivalence` is requested.
+Strict function mode checks equality of outcomes. Identical execution states
+with equal remaining resources also establish agreement even when termination
+is unknown. Bounded function mode preserves observed OLD constants unless
+`--equivalence` is requested.
 
 ## Choose the input domain and limits
 

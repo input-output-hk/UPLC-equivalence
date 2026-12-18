@@ -353,11 +353,17 @@ private def validityExpr (c : Config) (args : Expr) : Expr :=
 
 private def convertedQuery (c : Config) (conversion : ContextConversion) (query : Query)
     (programs : Array Expr) (args : Expr) (cpu memory : Nat) : MetaM Expr := do
-  let observation := fun side => do
-    let input ← if side == 0 then Meta.mkAppM ``Option.some #[projectedArguments c side args]
+  let arguments := fun (side : Nat) =>
+    if side == 0 then Meta.mkAppM ``Option.some #[projectedArguments c side args]
       else pure (mkApp4 (mkConst ``Context.convertedArguments) (toExpr c.purpose)
         (toExpr (c.isV3 side)) (mkConst conversion.declaration) args)
-    return mkAppN (mkConst ``Queries.checkedAcceptance) #[input,
+  if query.sides.size == 2 && !query.isNoRegression && !c.bounded && c.budget.isSome && !c.mixedLanguages then
+    let a := query.sides[0]!
+    let b := query.sides[1]!
+    return mkAppN (mkConst ``Queries.convertedPreserved) #[← arguments a, ← arguments b,
+      programs[a]!, programs[b]!, mkRawNatLit cpu, mkRawNatLit memory, toExpr (c.isV3 a), mkRawNatLit c.steps]
+  let observation := fun side => do
+    return mkAppN (mkConst ``Queries.checkedAcceptance) #[← arguments side,
       programs[side]!, mkRawNatLit cpu, mkRawNatLit memory, toExpr (c.isV3 side),
       toExpr c.bounded, toExpr c.budget.isSome, mkRawNatLit c.steps]
   let first ← observation query.sides[0]!
@@ -860,7 +866,7 @@ def classifyFunction (c : Config) (results : Array Blaster.Smt.Result)
       "NEW preserves every constant result produced by OLD within the supplied limits; additional NEW results are allowed."
       else if c.bounded then
       "Both functions have equal constant-or-none observations within the supplied limits for every input; this does not establish unrestricted equivalence."
-      else "Both functions return equal constants or both fail for every input in the declared domain."
+      else "Both functions agree for every input in the declared domain. Matching execution states and remaining resources establish agreement without implying termination."
     return report equivalent explanation details
   | .Falsified model =>
     let witness := replayCounterexample c oldProgram newProgram model

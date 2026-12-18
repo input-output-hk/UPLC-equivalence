@@ -21,24 +21,34 @@ inductive Result where
   | unfinished
 deriving Repr
 
-private def costedResult (remaining initial : ExBudget) : EvaluationResult → Result
-  | .Success value spent => .success value (initial - (remaining - spent))
-  | .EvaluationError => .error
-  | .BudgetExhausted _ => .budgetExhausted
-  | .StepLimitReached _ => .unfinished
+/-- Only the analysis guard can pause an execution. The balance already
+accounts for startup, machine steps and every deferred builtin charge. -/
+inductive Execution where
+  | finished (result : Result)
+  | paused (state : State) (balance : ExBudget)
 
-/-- Machine charges have already been paid. Check the recorded builtin charges
-    against the remaining budget and retain the analysis-limit distinction. -/
+def Execution.result : Execution → Result
+  | .finished r => r
+  | .paused .. => .unfinished
+
+namespace Execution
+
+private def settle (remaining initial : ExBudget) (run : State × ExBudget) : Execution :=
+  match EvaluationResult.ofCostedRun remaining run with
+  | .Success value spent => .finished (.success value (initial - (remaining - spent)))
+  | .EvaluationError => .finished .error
+  | .BudgetExhausted _ => .finished .budgetExhausted
+  | .StepLimitReached spent => .paused run.1 (remaining - spent)
+
 def finish (variant : BuiltinSemanticsVariant) (state : State)
-    (remaining initial : ExBudget) (calls : List (BuiltinFun × List CekValue)) : Result :=
-  costedResult remaining initial
-    (EvaluationResult.ofCostedRun remaining (state, builtinCallsCost variant calls))
+    (remaining initial : ExBudget) (calls : List (BuiltinFun × List CekValue)) : Execution :=
+  settle remaining initial (state, builtinCallsCost variant calls)
 
 /-- Check fixed machine charges early, without introducing a symbolic budget
     branch on each input-dependent builtin cost. Builtins are costed at the end. -/
 def runWithMachineBudget (variant : BuiltinSemanticsVariant) (state : State)
     (remaining initial : ExBudget) (guard : Nat)
-    (calls : List (BuiltinFun × List CekValue)) : Result :=
+    (calls : List (BuiltinFun × List CekValue)) : Execution :=
   match guard, state with
   | _, .Halt _ | _, .Error | 0, _ => finish variant state remaining initial calls
   | fuel + 1, _ =>
@@ -48,12 +58,13 @@ def runWithMachineBudget (variant : BuiltinSemanticsVariant) (state : State)
         | some call => call :: calls
         | none => calls
       runWithMachineBudget variant (step variant state) (remaining - charge) initial fuel calls
-    else .budgetExhausted
+    else .finished .budgetExhausted
 
 def runDeferred (variant : BuiltinSemanticsVariant) (state : State)
-    (remaining initial : ExBudget) (guard : Nat) : Result :=
-  costedResult remaining initial
-    (EvaluationResult.ofCostedRun remaining (runStepsWithCost variant state guard))
+    (remaining initial : ExBudget) (guard : Nat) : Execution :=
+  settle remaining initial (runStepsWithCost variant state guard)
+
+end Execution
 
 /-- A componentwise upper bound on machine charges within the analysis guard.
     Return, halt and error transitions cost zero. -/
@@ -69,8 +80,8 @@ def machineBudgetBound (variant : BuiltinSemanticsVariant) (guard : Nat) : ExBud
 /-- Omit machine-budget checks only when the budget covers every possible
     machine charge within the guard. Otherwise check machine charges early.
     Input-dependent builtin costs remain deferred in both paths. -/
-def run (variant : BuiltinSemanticsVariant) (state : State)
-    (remaining initial : ExBudget) (guard : Nat) : Result :=
+def Execution.run (variant : BuiltinSemanticsVariant) (state : State)
+    (remaining initial : ExBudget) (guard : Nat) : Execution :=
   if remaining.canAfford (machineBudgetBound variant guard) then
     runDeferred variant state remaining initial guard
   else runWithMachineBudget variant state remaining initial guard []
@@ -79,8 +90,8 @@ def run (variant : BuiltinSemanticsVariant) (state : State)
 def semanticsVariant (v3 : Bool) : BuiltinSemanticsVariant :=
   if v3 then .defaultFunSemanticsVariantE else .defaultFunSemanticsVariantD
 
-def execute (program : Program) (args : List Term) (cpu memory : Nat)
-    (v3 : Bool) (guard : Nat := 100000) : Result :=
+def Execution.execute (program : Program) (args : List Term) (cpu memory : Nat)
+    (v3 : Bool) (guard : Nat := 100000) : Execution :=
   let variant := semanticsVariant v3
   let budget : ExBudget := ⟨⟨cpu⟩, ⟨memory⟩⟩
   let costs := semVarToCosts variant
@@ -89,7 +100,28 @@ def execute (program : Program) (args : List Term) (cpu memory : Nat)
     match program with
     | .Program _ body => run variant (initialState (applyParams body args))
         (budget - startup) budget guard
-  else .budgetExhausted
+  else .finished .budgetExhausted
+
+def finish (variant : BuiltinSemanticsVariant) (state : State)
+    (remaining initial : ExBudget) (calls : List (BuiltinFun × List CekValue)) : Result :=
+  (Execution.finish variant state remaining initial calls).result
+
+def runWithMachineBudget (variant : BuiltinSemanticsVariant) (state : State)
+    (remaining initial : ExBudget) (guard : Nat)
+    (calls : List (BuiltinFun × List CekValue)) : Result :=
+  (Execution.runWithMachineBudget variant state remaining initial guard calls).result
+
+def runDeferred (variant : BuiltinSemanticsVariant) (state : State)
+    (remaining initial : ExBudget) (guard : Nat) : Result :=
+  (Execution.runDeferred variant state remaining initial guard).result
+
+def run (variant : BuiltinSemanticsVariant) (state : State)
+    (remaining initial : ExBudget) (guard : Nat) : Result :=
+  (Execution.run variant state remaining initial guard).result
+
+def execute (program : Program) (args : List Term) (cpu memory : Nat)
+    (v3 : Bool) (guard : Nat := 100000) : Result :=
+  (Execution.execute program args cpu memory v3 guard).result
 
 /-- V3 requires unit; earlier ledger languages accept any successful return.
     `none` means analysis did not finish, not rejection. -/
@@ -114,6 +146,20 @@ end Observation
 
 def Preserved (v3 : Bool) (old new : Result) : Prop :=
   Observation.Preserved (accepts v3 old) (accepts v3 new)
+
+/-- Both runs have used the same number of steps. A common continuation
+can spend any budget OLD can afford if NEW has both resources available. -/
+def Execution.preserved (v3 : Bool) (old new : Execution) : Prop :=
+  match old, new with
+  | .paused a left, .paused b right => a = b ∧ right.canAfford left = true
+  | _, _ => Preserved v3 old.result new.result
+
+theorem futureAffordable (variant : BuiltinSemanticsVariant) (state : State)
+    (left right : ExBudget) (more : right.canAfford left = true) (steps : Nat)
+    (paid : left.canAfford (runStepsWithCost variant state steps).2 = true) :
+    right.canAfford (runStepsWithCost variant state steps).2 = true := by
+  simp only [ExBudget.canAfford, Bool.and_eq_true, decide_eq_true_eq] at *
+  exact ⟨Nat.le_trans paid.1 more.1, Nat.le_trans paid.2 more.2⟩
 
 def Regression (v3 : Bool) (old new : Result) : Prop :=
   Observation.Regression (accepts v3 old) (accepts v3 new)
@@ -140,6 +186,12 @@ theorem no_regression_of_preserved (v3 : Bool) (old new : Result)
     have rejected := regression.2
     rw [accepted] at rejected
     contradiction
+
+theorem Execution.noRegression (v3 : Bool) (a b : Execution)
+    (h : Execution.preserved v3 a b) : ¬ Regression v3 a.result b.result := by
+  cases a <;> cases b <;> first
+    | exact no_regression_of_preserved _ _ _ h
+    | simp [Regression, Observation.Regression, Execution.result, accepts]
 
 def regression (v3 : Bool) (old new : Result) : Bool :=
   decide (Observation.Regression (accepts v3 old) (accepts v3 new))

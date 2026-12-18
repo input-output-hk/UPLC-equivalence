@@ -111,6 +111,26 @@ def settings : Support.Config := {
   verdict r "equivalent"
   expect r ["queries", "program_identity"] "valid"
 
+-- The inner function discards the edited value before the outer one loops.
+-- While the value is still live even identical control flow is insufficient.
+#eval show IO Unit from do
+  let loop := "[(lam x [x x]) (lam x [x x])]"
+  let script := fun n => s!"(lam n [(lam arg {loop}) [(lam ignored (con integer 0)) (con integer {n})]])"
+  for (steps, expected) in [(9, "inconclusive"), (30, "equivalent")] do
+    let r ← comparePrograms (script 1) (script 2) { settings with steps }
+    verdict r expected
+    noCounterexample r
+  -- The same rule applies with equal remaining budgets. At 30 steps the
+  -- smaller budget uses early machine charging and the larger defers it.
+  for budget in [(450000, 10000), (1000000, 10000)] do
+    let r ← comparePrograms (script 1) (script 2) { settings with steps := 30, budget := some budget }
+    verdict r "equivalent"
+  -- Same lambda and stack, different captured argument.
+  let closure := fun n => s!"(lam n [(lam x (lam y x)) (con integer {n})])"
+  let r ← comparePrograms (closure 1) (closure 2) { settings with steps := 30 }
+  verdict r "inconclusive"
+  noCounterexample r
+
 -- Bounded checks deliberately equate absent observations, including errors and
 -- analysis exhaustion. Strict checks retain their inconclusive result.
 #eval show IO Unit from do

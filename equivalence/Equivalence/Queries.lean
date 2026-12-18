@@ -38,11 +38,32 @@ def validatorRejected (old : Program) (cpu memory : Nat) (v3 : Bool)
     (bounded := false) (budgeted := true) (steps := 100000) : Prop :=
   ∀ datum redeemer context : Data, rejected (dataArgs datum redeemer context) old cpu memory v3 bounded budgeted steps
 
+/-- Compare the actual projected arguments under the selected ledger semantics.
+Only strict runs with the same language can share a budgeted continuation. -/
+def projectedPreserved (left right : List Term) (old new : Program) (cpu memory : Nat)
+    (oldV3 newV3 bounded budgeted : Bool) (steps : Nat) : Prop :=
+  if budgeted && !bounded && oldV3 == newV3 then
+    Acceptance.Execution.preserved oldV3
+      (Acceptance.Execution.execute old left cpu memory oldV3 steps)
+      (Acceptance.Execution.execute new right cpu memory newV3 steps)
+  else
+    Acceptance.Observation.Preserved
+      (Acceptance.accepts oldV3 (Function.executeValidator old left cpu memory oldV3 bounded budgeted steps))
+      (Acceptance.accepts newV3 (Function.executeValidator new right cpu memory newV3 bounded budgeted steps))
+
+/-- Invalid conversions reject before execution. They cannot contribute
+a paused state to either direction of a comparison. -/
+def convertedPreserved (left right : Option (List Term)) (old new : Program)
+    (cpu memory : Nat) (v3 : Bool) (steps : Nat) : Prop :=
+  match left, right with
+  | none, _ => True
+  | some args, none => rejected args old cpu memory v3 false true steps
+  | some a, some b => projectedPreserved a b old new cpu memory v3 v3 false true steps
+
 def acceptancePreserved (args : List Term) (old new : Program)
     (cpu memory : Nat) (v3 : Bool)
     (bounded := false) (budgeted := true) (steps := 100000) : Prop :=
-  Acceptance.Preserved v3 (Function.executeValidator old args cpu memory v3 bounded budgeted steps)
-    (Function.executeValidator new args cpu memory v3 bounded budgeted steps)
+  projectedPreserved args args old new cpu memory v3 v3 bounded budgeted steps
 
 def noAcceptanceRegression (args : List Term) (old new : Program)
     (cpu memory : Nat) (v3 : Bool)
@@ -79,9 +100,8 @@ def spendingRejected (args : List Term) (program : Program) (cpu memory : Nat) (
 
 def spendingAcceptancePreserved (args : List Term) (old new : Program) (cpu memory : Nat)
     (oldV3 newV3 bounded budgeted : Bool) (steps : Nat) : Prop :=
-  Acceptance.Observation.Preserved
-    (spendingAcceptance args old cpu memory oldV3 bounded budgeted steps)
-    (spendingAcceptance args new cpu memory newV3 bounded budgeted steps)
+  projectedPreserved (Context.spendingArguments oldV3 args) (Context.spendingArguments newV3 args)
+    old new cpu memory oldV3 newV3 bounded budgeted steps
 
 def spendingNoAcceptanceRegression (args : List Term) (old new : Program) (cpu memory : Nat)
     (oldV3 newV3 bounded budgeted : Bool) (steps : Nat) : Prop :=
@@ -100,9 +120,8 @@ def mintingRejected (args : List Term) (program : Program) (cpu memory : Nat) (v
 
 def mintingAcceptancePreserved (args : List Term) (old new : Program) (cpu memory : Nat)
     (oldV3 newV3 bounded budgeted : Bool) (steps : Nat) : Prop :=
-  Acceptance.Observation.Preserved
-    (mintingAcceptance args old cpu memory oldV3 bounded budgeted steps)
-    (mintingAcceptance args new cpu memory newV3 bounded budgeted steps)
+  projectedPreserved (Context.mintingArguments oldV3 args) (Context.mintingArguments newV3 args)
+    old new cpu memory oldV3 newV3 bounded budgeted steps
 
 def mintingNoAcceptanceRegression (args : List Term) (old new : Program) (cpu memory : Nat)
     (oldV3 newV3 bounded budgeted : Bool) (steps : Nat) : Prop :=
@@ -121,9 +140,8 @@ def withdrawalRejected (args : List Term) (program : Program) (cpu memory : Nat)
 
 def withdrawalAcceptancePreserved (args : List Term) (old new : Program) (cpu memory : Nat)
     (oldV3 newV3 bounded budgeted : Bool) (steps : Nat) : Prop :=
-  Acceptance.Observation.Preserved
-    (withdrawalAcceptance args old cpu memory oldV3 bounded budgeted steps)
-    (withdrawalAcceptance args new cpu memory newV3 bounded budgeted steps)
+  projectedPreserved (Context.withdrawalArguments oldV3 args) (Context.withdrawalArguments newV3 args)
+    old new cpu memory oldV3 newV3 bounded budgeted steps
 
 def withdrawalNoAcceptanceRegression (args : List Term) (old new : Program) (cpu memory : Nat)
     (oldV3 newV3 bounded budgeted : Bool) (steps : Nat) : Prop :=
@@ -145,10 +163,17 @@ def integerNoAcceptanceRegression (old new : Program) (cpu memory : Nat) (v3 : B
     (bounded := false) (budgeted := true) (steps := 100000) : Prop :=
   ∀ n : Integer, noAcceptanceRegression (args n) old new cpu memory v3 bounded budgeted steps
 
+open PlutusCore.UPLC.CekMachine (initialState applyParams) in
 def functionEquivalent (args : List Term) (old new : Program) (cpu memory : Nat)
     (v3 budgeted : Bool) (steps : Nat) : Prop :=
-  old = new ∨ Function.same (Function.execute old args cpu memory v3 budgeted steps)
-    (Function.execute new args cpu memory v3 budgeted steps) = some true
+  old = new ∨
+    if budgeted then
+      Function.budgetedSame (Acceptance.Execution.execute old args cpu memory v3 steps)
+        (Acceptance.Execution.execute new args cpu memory v3 steps)
+    else
+      let start := fun (program : Program) => match program with
+        | .Program _ body => initialState (applyParams body args)
+      Function.strict (Acceptance.semanticsVariant v3) (start old) (start new) steps
 
 def integerFunctionEquivalent (old new : Program) (cpu memory : Nat)
     (v3 budgeted : Bool) (steps : Nat) : Prop :=

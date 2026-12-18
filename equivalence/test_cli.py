@@ -466,7 +466,7 @@ class CheckerProcess(unittest.TestCase):
                                    json_output=False)
         self.assertEqual(code, 1, output)
         self.assertIn("regression:", output)
-        self.assertIn('Analysis step guard: 100000 (exhaustion is inconclusive)', output)
+        self.assertIn('Analysis step guard: 100000 (exhaustion alone is inconclusive)', output)
         self.assertIn('Budget: {"cpu":1000000,"memory":10000}', output)
         self.assertIn("Cost model: bundled post-Conway E", output)
         self.assertIn("Counterexample:", output)
@@ -716,6 +716,174 @@ class CheckerProcess(unittest.TestCase):
             self.assertIn('test solver failure', report['explanation'])
             self.assertNotIn('broken pipe', report['explanation'])
             self.assert_portfolio_stopped(directory, 2)
+
+    def test_bounded_function_inputs_and_direction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, new = Path(directory) / "old.uplc", Path(directory) / "new.uplc"
+            for inputs, language, condition in [
+                ("integer", "PlutusV1", "[[(builtin equalsInteger) n] (con integer 7)]"),
+                ("data", "PlutusV3", "[[(builtin equalsData) n] (con data (I 7))]"),
+            ]:
+                # NEW produces an additional result exactly on the selected input.
+                for path, arm in [(old, "(error)"), (new, "(con integer 2)")]:
+                    body = (f"(force [[[(force (builtin ifThenElse)) {condition}] "
+                            f"(delay {arm})] (delay (con integer 1))])")
+                    path.write_text(f"(program 1.0.0 (lam n {body}))")
+                for flags, code, verdict in [([], 0, "bounded_preserved"),
+                                             (["--equivalence"], 1, "bounded_inequivalent")]:
+                    with self.subTest(inputs=inputs, flags=flags):
+                        result = subprocess.run(
+                            [str(CLI), str(old), str(new), "--mode", "function", "--inputs", inputs,
+                             "--language", language, "--bounded", "--steps", "100", *flags, "--json"],
+                            cwd=ROOT, capture_output=True, text=True, timeout=30)
+                        report = json.loads(result.stdout)
+                        self.assertEqual((result.returncode, report["verdict"]), (code, verdict), report)
+                        if code:
+                            witness = report["counterexample"]
+                            self.assertTrue(witness["replayed"])
+                            value = witness["input"]
+                            self.assertEqual(value, 7 if inputs == "integer" else {"int": 7})
+
+    def test_compensating_edits_in_both_branches(self):
+        def arm(x, y):
+            # The second edit is still in the continuation when we reach the first.
+            inner = f"[[(builtin addInteger) n] (con integer {x})]"
+            return f"(delay [[(builtin addInteger) {inner}] (con integer {y})])"
+
+        def script(yes, no):
+            test = "[[(builtin equalsInteger) n] (con integer 7)]"
+            body = f"(force [[[(force (builtin ifThenElse)) {test}] {yes}] {no}])"
+            return f"(program 1.0.0 (lam n {body}))"
+
+        with tempfile.TemporaryDirectory() as directory:
+            old, new = Path(directory) / "old.uplc", Path(directory) / "new.uplc"
+            old.write_text(script(arm(1, 2), arm(3, 4)))
+            for y, verdict in [(1, "equivalent"), (5, "inequivalent")]:
+                new.write_text(script(arm(2, y), arm(4, 3)))
+                result = subprocess.run(
+                    [str(CLI), str(old), str(new), "--mode", "function", "--steps", "100", "--json"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=30)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["verdict"], verdict, report)
+                if y == 5:
+                    self.assertEqual(report["counterexample"]["input"], 7)
+                    self.assertTrue(report["counterexample"]["replayed"])
+
+    def test_strict_and_budgeted_functions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, new = Path(directory) / "old.uplc", Path(directory) / "new.uplc"
+            old.write_text("(program 1.0.0 (lam n (con integer 1)))")
+            new.write_text("(program 1.0.0 (lam n (con integer 2)))")
+            for flags, verdict in [([], "inequivalent"),
+                                   (["--bounded", "--budget", "1000000", "10000"], "bounded_regression")]:
+                result = subprocess.run(
+                    [str(CLI), str(old), str(new), "--mode", "function", *flags, "--json"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=30)
+                self.assertEqual((result.returncode, json.loads(result.stdout)["verdict"]), (1, verdict))
+
+    def test_budgeted_continuations(self):
+        # All computations yield 2 in the same number of steps. For these
+        # operands, +/- cost the same, * saves CPU, and / saves memory at
+        # the expense of CPU. The continuation itself never terminates.
+        def script(op, x, y, validator):
+            value = f"[[(builtin {op}Integer) (con integer {x})] (con integer {y})]"
+            body = f"[(lam k [(lam x [x x]) (lam x [x x])]) {value}]"
+            if validator:
+                test = f"[[(builtin equalsData) {data_at([1])}] (con data (I 9))]"
+                body = (f"(force [[[(force (builtin ifThenElse)) {test}] "
+                        f"(delay {body})] (delay (con unit ()))])")
+            return f"(program 1.0.0 (lam c {body}))"
+
+        add, sub, mul, div = ("add", 1, 1), ("subtract", 3, 1), ("multiply", 1, 2), ("divide", 4, 2)
+        with tempfile.TemporaryDirectory() as directory:
+            old, new = Path(directory) / "old.uplc", Path(directory) / "new.uplc"
+            for a, b, mode, expected in [
+                (add, sub, "function", "equivalent"),
+                (add, mul, "function", "inconclusive"),
+                (add, mul, "validator", "preserved"),
+                (mul, add, "validator", "inconclusive"),
+                (div, mul, "validator", "inconclusive"),
+                (add, mul, "equivalence", "inconclusive"),
+            ]:
+                with self.subTest(old=a, new=b, mode=mode):
+                    validator = mode != "function"
+                    old.write_text(script(*a, validator))
+                    new.write_text(script(*b, validator))
+                    flags = (["--max-inputs", "1", "--max-outputs", "1", "--max-signers", "0"]
+                             if validator else ["--mode", "function", "--inputs", "data"])
+                    if mode == "equivalence":
+                        flags.append("--equivalence")
+                    result = subprocess.run(
+                        [str(CLI), str(old), str(new), *flags, "--steps", "85",
+                         "--budget", "100000000", "100000", "--json"],
+                        cwd=ROOT, capture_output=True, text=True, timeout=60)
+                    report = json.loads(result.stdout)
+                    self.assertEqual(report["verdict"], expected, report)
+                    self.assertEqual(result.returncode, 2 if expected == "inconclusive" else 0)
+                    if expected == "preserved":
+                        self.assertTrue(report["old_acceptance_witness"]["replayed"])
+                    if mode == "equivalence":
+                        self.assertEqual(report["queries"]["acceptance_preserved"], "valid")
+                        self.assertEqual(report["queries"]["reverse_acceptance_preserved"], "falsified")
+
+    def test_strict_discards_unreachable_edit(self):
+        # The selected arm loops. The other arm differs but is never evaluated.
+        loop = "[(lam x [x x]) (lam x [x x])]"
+        def script(n):
+            return (f"(lam c (force [[[(force (builtin ifThenElse)) (con bool True)] "
+                    f"(delay {loop})] (delay (con integer {n}))]))")
+
+        with tempfile.TemporaryDirectory() as directory:
+            old, new = Path(directory) / "old.uplc", Path(directory) / "new.uplc"
+            for i, path in enumerate([old, new]):
+                path.write_text(f"(program 1.0.0 {script(i)})")
+            for steps, expected in [(1, "inconclusive"), (40, "equivalent")]:
+                result = subprocess.run(
+                    [str(CLI), str(old), str(new), "--mode", "function", "--steps", str(steps), "--json"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=30)
+                self.assertEqual(json.loads(result.stdout)["verdict"], expected, result.stdout)
+
+    def test_v2_spending_uses_projected_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, new = Path(directory) / "old.uplc", Path(directory) / "new.uplc"
+            for path, arm in [(old, "(con integer 0)"), (new, "(error)")]:
+                path.write_text(
+                    "(program 1.0.0 (lam d (lam r (lam c (force [[[(force (builtin ifThenElse)) "
+                    "[[(builtin equalsData) r] (con data (I 11))]] "
+                    f"(delay {arm})] (delay (con integer 1))])))))")
+            for redeemer, code, verdict in [(11, 1, "bounded_regression"), (12, 0, "bounded_preserved")]:
+                result = subprocess.run(
+                    [str(CLI), str(old), str(new), "--language", "PlutusV2", "--bounded", "--steps", "100",
+                     "--max-inputs", "1", "--max-outputs", "1", "--max-signers", "0",
+                     "--datum", "7", "--redeemer", str(redeemer), "--json"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=45)
+                report = json.loads(result.stdout)
+                self.assertEqual((result.returncode, report["verdict"]), (code, verdict), report)
+                if code:
+                    witness = report["counterexample"]
+                    self.assertTrue(witness["replayed"])
+                    self.assertTrue(witness["ledger_validity"]["valid"])
+                    self.assertEqual(witness["arguments"]["old"][:2], [{"int": 7}, {"int": 11}])
+                    self.assertEqual(witness["arguments"]["old"], witness["arguments"]["new"])
+
+    def test_resolves_signer_list_per_transaction_shape(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, new = Path(directory) / "old.uplc", Path(directory) / "new.uplc"
+            signers = f"[(builtin unListData) {data_at([0, 8])}]"
+            for path, arm in [(old, "(con unit ())"), (new, "(error)")]:
+                path.write_text("(program 1.1.0 (lam c (force "
+                    f"[[[(force (force (builtin chooseList))) {signers}] "
+                    f"(delay (con unit ()))] (delay {arm})])))")
+            result = subprocess.run(
+                [str(CLI), str(old), str(new), "--bounded", "--steps", "1000",
+                 "--max-inputs", "1", "--max-outputs", "1", "--max-signers", "1",
+                 "--max-earlier-spending-redeemers", "1", "--skip-old-rejected", "--json"],
+                cwd=ROOT, capture_output=True, text=True, timeout=40)
+            report = json.loads(result.stdout)
+            self.assertEqual((result.returncode, report["verdict"]), (1, "bounded_regression"), report)
+            self.assertTrue(report["counterexample"]["replayed"])
+            signers = report["counterexample"]["input"]["fields"][0]["fields"][8]["list"]
+            self.assertEqual(len(signers), 1)
 
     def test_fixed_datum_restricts_queries_replay_and_export(self):
         with tempfile.TemporaryDirectory() as directory:

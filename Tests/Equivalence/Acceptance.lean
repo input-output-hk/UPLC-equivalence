@@ -69,6 +69,15 @@ example : accepts true (execute unitProgram [] 16100 200 true 2) = some true := 
 example : accepts true (execute unitProgram [] 16099 200 true 2) = some false := by decide
 example : accepts true (execute unitProgram [] 16100 199 true 2) = some false := by decide
 
+-- Neither resource can compensate for a deficit in the other.
+private def paused (cpu memory : Nat) : Execution :=
+  .paused (.Eval [] [] (.Const .Unit)) ⟨⟨cpu⟩, ⟨memory⟩⟩
+
+example : Execution.preserved true (paused 5 7) (paused 6 7) := ⟨rfl, rfl⟩
+example : Execution.preserved true (paused 5 7) (paused 5 8) := ⟨rfl, rfl⟩
+example : ¬ Execution.preserved true (paused 5 7) (paused 4 8) := fun h => by cases h.2
+example : ¬ Execution.preserved true (paused 5 7) (paused 6 6) := fun h => by cases h.2
+
 def referenceRun (variant : PlutusCore.Default.BuiltinSemanticsVariant)
     (state : PlutusCore.UPLC.CekMachine.State)
     (remaining initial : PlutusCore.UPLC.ExBudget.ExBudget) (guard : Nat) : Result :=
@@ -91,7 +100,12 @@ def checkDeferred (program : Program) (args : List Term) (cpu memory : Nat)
         (PlutusCore.UPLC.CekMachine.initialState (PlutusCore.UPLC.CekMachine.applyParams body args))
         (budget - startup) budget guard
     else .budgetExhausted
-  let actual := execute program args cpu memory v3 guard
+  let execution := Execution.execute program args cpu memory v3 guard
+  if let .paused state balance := execution then
+    let (finalState, spent) := PlutusCore.UPLC.CekMachine.cekExecuteProgramWithCost variant program args guard
+    unless budget.canAfford spent && balance == budget - spent && reprStr state == reprStr finalState do
+      throw <| IO.userError s!"Incorrect paused state or balance at {cpu}/{memory}, guard {guard}"
+  let actual := execution.result
   unless reprStr actual == reprStr expected do
     throw <| IO.userError s!"Budgeting disagrees for {reprStr args} at {cpu}/{memory}, guard {guard}, v3={v3}: {reprStr actual} != {reprStr expected}"
 
@@ -110,7 +124,7 @@ def checkDeferred (program : Program) (args : List Term) (cpu memory : Nat)
         for (cpu, memory) in [(1, 1), (100, 100), (16099, 200), (16100, 199),
             (16100, 200), (64099, 500), (64100, 500), (1000000, 10000),
             (1024099, 6500), (1024100, 6500), (1600099, 10100), (1600100, 10100)] do
-          for guard in [0, 1, 2, 100] do
+          for guard in [0, 1, 2, 9, 10, 11, 12, 100] do
             checkDeferred program args cpu memory v3 guard
 
 #eval show IO Unit from do

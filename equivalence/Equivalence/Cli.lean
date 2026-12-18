@@ -84,13 +84,13 @@ Budgeted checks use the bundled post-Conway cost model (V3: E; V1/V2: D).
   --json                                                Emit a JSON report
   -h, --help                                            Show this help
 
-Strict function comparisons require observable outcomes. Bounded functions observe absent constants as none.
+Strict functions can also agree by reaching identical execution states with equal remaining budgets. Bounded functions observe absent constants as none.
 Bounded validators count step exhaustion as nonacceptance and still require an OLD-accepting witness.
 Exit codes: 0 preserved/equivalent/bounded_preserved/bounded_equivalent (validator: OLD acceptance witnessed),
 1 regression/inequivalent/bounded_regression/bounded_inequivalent,
 2 inconclusive, 3 tool/usage error, 4 vacuous validator preservation/equivalence (including bounded).
 Validator budget exhaustion is rejection; strict function budget exhaustion is inconclusive.
-Analysis exhaustion is inconclusive; --bounded instead declares steps part of the comparison scope.
+Analysis exhaustion alone proves no agreement. With --bounded the step limit defines the comparison scope.
 Validator V3 acceptance requires a unit result; V1/V2 accept any successful result.
 Budgets are per-script allocations; cost coefficients are bundled, not network parameters.
 Counterexamples include the input and both outcomes, replayed with the same limits.
@@ -617,7 +617,7 @@ def printReport (json : Bool) (r : Json) : IO Unit := do
       if (r.getObjValAs? String "step_limit_kind").toOption == some "execution_bound" then
         IO.println s!"Execution step bound: {steps}"
       else
-        IO.println s!"Analysis step guard: {steps} (exhaustion is inconclusive)"
+        IO.println s!"Analysis step guard: {steps} (exhaustion alone is inconclusive)"
     if let .ok budget := r.getObjVal? "budget" then
       if budget != Json.null then IO.println s!"Budget: {budget.compress}"
     if let .ok execution := r.getObjValAs? String "execution" then

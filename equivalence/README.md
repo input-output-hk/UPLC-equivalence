@@ -34,18 +34,36 @@ counts as rejection. A positive validator verdict also requires a concrete,
 natively replayed OLD-accepting input. Universal OLD rejection is reported as
 vacuous; failure to establish acceptance or universal rejection is inconclusive.
 
-**Strict functions:** compare returned constants and success/error outcomes over
-the selected input domain. For non-identical programs, successful nonconstant
-results such as closures, analysis exhaustion and optional budget exhaustion can
-make the comparison inconclusive.
+**Strict functions** compare returned constants and success/error outcomes.
+The checker can also prove agreement when both programs reach the same
+complete CEK state with equal resources remaining. The state includes the
+current term or value, captured environment and stack. Determinism guarantees
+the same future behavior without requiring a termination proof. Different
+unfinished states or different returned closures remain inconclusive.
 
-**Bounded functions:** observe a returned constant, or no constant for errors,
+**Remaining budgets** matter when analysis stops at `--steps` without
+`--bounded`. For the same language and identical CEK states at that point,
+the checker applies these rules after charging startup, machine steps and
+all builtin calls.
+
+- Strict functions require equal remaining CPU and memory.
+- Validator preservation requires NEW to have at least as much remaining
+  CPU and at least as much remaining memory as OLD. Extra CPU cannot cover
+  a memory deficit. Validator equivalence checks both directions.
+
+The rules apply while both executions are within budget. Execution budget
+exhaustion still rejects a validator and leaves a strict function comparison
+inconclusive. A validator preservation proof still needs the separate OLD
+acceptance check. Budgeted queries execute both programs from the start.
+
+**Bounded functions** observe a returned constant, or no constant for errors,
 nonconstant results and exhausted limits. By default, NEW must preserve every
 constant observed from OLD. `--equivalence` requires both directions.
 
-Without `--bounded`, exhausting `--steps` is inconclusive. With it, exhaustion is
-part of the observation: nonacceptance for validators, or no constant for
-functions. A bounded verdict therefore applies to the stated execution bound.
+Without `--bounded`, `--steps` limits analysis. Exhaustion alone cannot establish
+agreement or a difference. With `--bounded`, exhaustion means nonacceptance
+for validators or no constant for functions. A bounded verdict therefore
+applies to the stated execution bound.
 
 Execution budgets use the bundled post-Conway cost model, not live network
 parameters. V3 uses semantics variant E. V1 and V2 use D.

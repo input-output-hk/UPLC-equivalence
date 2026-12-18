@@ -30,9 +30,8 @@ def loop : String := "(lam c [(lam x [x x]) (lam x [x x])])"
   let strict ← comparePrograms accept accept
     { settings with bounded := false, steps := 1, budget := some (100000000, 1000000) }
   verdict strict "inconclusive"
-  let checked ← field strict ["queries"]
-  check strict (checked.getObjVal? "old_rejected").toOption.isNone
-    "A disproved comparison cannot be repaired by checking universal OLD rejection"
+  expect strict ["queries", "acceptance_preserved"] "valid"
+  expect strict ["inconclusive_reason"] "old_acceptance_unestablished"
 
 #eval show IO Unit from do
   let r ← comparePrograms accept loop settings

@@ -5,7 +5,7 @@ import Equivalence.Function
 /-!
 Defines the propositions submitted to the symbolic equivalence checker.
 Expresses validator rejection and acceptance preservation over supplied arguments.
-Adds strict and bounded function comparisons for integer, Data and Data-triple inputs.
+Adds strict and bounded function comparisons for integer and Data inputs.
 -/
 
 namespace Equivalence.Queries
@@ -158,11 +158,6 @@ def dataFunctionEquivalent (old new : Program) (cpu memory : Nat)
     (v3 budgeted : Bool) (steps : Nat) : Prop :=
   ∀ input : Data, functionEquivalent (contextArgs input) old new cpu memory v3 budgeted steps
 
-def data3FunctionEquivalent (old new : Program) (cpu memory : Nat)
-    (v3 budgeted : Bool) (steps : Nat) : Prop :=
-  ∀ datum redeemer context : Data,
-    functionEquivalent (dataArgs datum redeemer context) old new cpu memory v3 budgeted steps
-
 def boundedFunctionEquivalent (args : List Term) (old new : Program) (cpu memory : Nat)
     (v3 budgeted : Bool) (steps : Nat) : Prop :=
   old = new ∨ Function.boundedSame (Function.execute old args cpu memory v3 budgeted steps)
@@ -176,11 +171,6 @@ def dataBoundedFunctionEquivalent (old new : Program) (cpu memory : Nat)
     (v3 budgeted : Bool) (steps : Nat) : Prop :=
   ∀ input : Data, boundedFunctionEquivalent (contextArgs input) old new cpu memory v3 budgeted steps
 
-def data3BoundedFunctionEquivalent (old new : Program) (cpu memory : Nat)
-    (v3 budgeted : Bool) (steps : Nat) : Prop :=
-  ∀ datum redeemer context : Data,
-    boundedFunctionEquivalent (dataArgs datum redeemer context) old new cpu memory v3 budgeted steps
-
 def boundedFunctionPreserved (args : List Term) (old new : Program) (cpu memory : Nat)
     (v3 budgeted : Bool) (steps : Nat) : Prop :=
   old = new ∨ Function.boundedPreserved (Function.execute old args cpu memory v3 budgeted steps)
@@ -193,10 +183,5 @@ def integerBoundedFunctionPreserved (old new : Program) (cpu memory : Nat)
 def dataBoundedFunctionPreserved (old new : Program) (cpu memory : Nat)
     (v3 budgeted : Bool) (steps : Nat) : Prop :=
   ∀ input : Data, boundedFunctionPreserved (contextArgs input) old new cpu memory v3 budgeted steps
-
-def data3BoundedFunctionPreserved (old new : Program) (cpu memory : Nat)
-    (v3 budgeted : Bool) (steps : Nat) : Prop :=
-  ∀ datum redeemer context : Data,
-    boundedFunctionPreserved (dataArgs datum redeemer context) old new cpu memory v3 budgeted steps
 
 end Equivalence.Queries

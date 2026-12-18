@@ -63,10 +63,8 @@ def settings : Support.Config := {
   let r ← comparePrograms old "(lam n (con integer 1))" settings
   verdict r "inequivalent"
   expect (← witness r) ["input"] (42 : Int)
-  for inputs in ["data", "data3"] do
-    let body := if inputs == "data" then "(lam n (con integer 1))"
-      else "(lam d (lam r (lam c (con integer 1))))"
-    verdict (← comparePrograms body body { settings with inputs }) "equivalent"
+  let body := "(lam n (con integer 1))"
+  verdict (← comparePrograms body body { settings with inputs := "data" }) "equivalent"
   let r ← comparePrograms "(lam n (con integer 1))" "(lam n (con integer 2))"
     { settings with inputs := "data" }
   verdict r "inequivalent"
@@ -140,13 +138,8 @@ def settings : Support.Config := {
   expect (← witness completedVsLimit) ["new", "kind"] "unfinished"
   let budget ← comparePrograms left right { settings with bounded := true, budget := some (1, 1) }
   verdict budget "bounded_preserved"
-  for inputs in ["data", "data3"] do
-    let left := if inputs == "data" then "(lam n (con integer 1))"
-      else "(lam d (lam r (lam c (con integer 1))))"
-    let right := if inputs == "data" then "(lam n (con integer 2))"
-      else "(lam d (lam r (lam c (con integer 2))))"
-    verdict (← comparePrograms left right { settings with inputs, bounded := true, steps := 1 })
-      "bounded_preserved"
+  verdict (← comparePrograms left right { settings with inputs := "data", bounded := true, steps := 1 })
+    "bounded_preserved"
 
 -- The real Fibonacci implementations agree on their 1000-step observations.
 -- Successful concrete runs rule out an entirely empty observation domain.
@@ -207,13 +200,9 @@ def settings : Support.Config := {
   let identity ← comparePrograms value value { settings with bounded := true, equivalence := true }
   verdict identity "bounded_equivalent"
   expect identity ["queries", "program_identity"] "valid"
-  for inputs in ["data", "data3"] do
-    let wrap := fun body => if inputs == "data" then s!"(lam n {body})"
-      else s!"(lam d (lam r (lam c {body})))"
-    let old := wrap "(error)"
-    let new := wrap "(con integer 1)"
-    verdict (← comparePrograms old new { settings with inputs, bounded := true }) "bounded_preserved"
-    verdict (← comparePrograms old new { settings with inputs, bounded := true, equivalence := true })
-      "bounded_inequivalent"
+  let data := { settings with inputs := "data", bounded := true }
+  verdict (← comparePrograms "(lam n (error))" value data) "bounded_preserved"
+  verdict (← comparePrograms "(lam n (error))" value { data with equivalence := true })
+    "bounded_inequivalent"
 
 end Tests.Equivalence.Function

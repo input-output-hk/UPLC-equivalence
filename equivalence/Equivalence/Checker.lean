@@ -122,8 +122,8 @@ def Config.validate (c : Config) : Except String Unit := do
     if c.splitDispatch then throw "--split-dispatch is a validator option"
     if c.datum.isSome then throw "--datum is a validator option"
     if c.redeemer.isSome then throw "--redeemer is a validator option"
-    unless ["integer", "data", "data3"].contains c.inputs do
-      throw "function mode supports --inputs integer, data or data3"
+    unless ["integer", "data"].contains c.inputs do
+      throw "function mode supports --inputs integer or data"
     if c.equivalence && !c.bounded then
       throw "function --equivalence requires --bounded; strict function mode already compares both outcomes"
     if c.skipOldRejected then
@@ -247,14 +247,11 @@ private def queryPlan (c : Config) : Array (QueryId × Name) :=
   if c.mode == "function" then
     let declaration := if c.bounded && !c.equivalence then
         if c.inputs == "data" then ``Queries.dataBoundedFunctionPreserved
-        else if c.inputs == "data3" then ``Queries.data3BoundedFunctionPreserved
         else ``Queries.integerBoundedFunctionPreserved
       else if c.bounded then
         if c.inputs == "data" then ``Queries.dataBoundedFunctionEquivalent
-        else if c.inputs == "data3" then ``Queries.data3BoundedFunctionEquivalent
         else ``Queries.integerBoundedFunctionEquivalent
       else if c.inputs == "data" then ``Queries.dataFunctionEquivalent
-      else if c.inputs == "data3" then ``Queries.data3FunctionEquivalent
       else ``Queries.integerFunctionEquivalent
     #[(functionQueryId c, declaration)]
   else
@@ -323,8 +320,7 @@ private def baseInputDomain (c : Config) : String :=
     (c.datum.map (fun datum => s!"; restricted to spending datum {datum}")).getD "" ++
     (c.redeemer.map (fun redeemer => s!"; restricted to spending redeemer {redeemer}")).getD ""
   else if c.inputs == "integer" then "all integers, encoded as raw UPLC integer constants"
-  else if c.inputs == "data" then "all Plutus Data values as a single function argument"
-  else "all triples of Plutus Data as function arguments"
+  else "all Plutus Data values as a single function argument"
 
 def inputDomain (c : Config) : String :=
   baseInputDomain c ++ (c.newContext.map fun conversion =>
@@ -503,17 +499,6 @@ private def replayWitnessChecked (c : Config) (oldProgram newProgram : PlutusCor
     let candidates := (model.filterMap PlutusCore.Smt.Model.dataBinding).map Prod.snd ++ [.I 0]
     for context in candidates do
       if let some witness ← replayContext context then return witness
-  else if c.inputs == "data3" then
-    let bindings := model.filterMap PlutusCore.Smt.Model.dataBinding
-    let find := fun name => bindings.lookup name
-    let zero := PlutusCore.Data.Data.I 0
-    let candidates := [((find "datum").getD zero, (find "redeemer").getD zero, (find "context").getD zero),
-      (zero, zero, zero)]
-    for (datum, redeemer, context) in candidates do
-      let input := Json.mkObj [("datum", PlutusCore.Data.toDetailedJson datum),
-        ("redeemer", PlutusCore.Data.toDetailedJson redeemer), ("context", PlutusCore.Data.toDetailedJson context)]
-      if let some witness ← replay (Queries.dataArgs datum redeemer context) input then
-        return witness
   else
     let candidates := model.filterMap modelInteger ++ [0]
     for n in candidates do

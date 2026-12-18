@@ -83,8 +83,10 @@ lake exe uplc_equiv old/plutus.json new/plutus.json \
   --bounded --equivalence --max-inputs 1 --max-outputs 1
 ```
 
-Function domains are `integer` (one raw UPLC integer), `data` (one unrestricted
-Plutus Data argument), and `data3` (three unrestricted Plutus Data arguments).
+Function domains are `integer` (one raw UPLC integer) and `data` (one unrestricted
+Plutus Data argument). For V2 spending scripts, use
+`--mode validator --language PlutusV2` to supply a datum, redeemer and context
+from the same ledger-valid spend.
 
 ## Validator inputs
 

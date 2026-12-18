@@ -1360,6 +1360,7 @@ class CheckerProcess(unittest.TestCase):
                         "escrow-deposit", "escrow-accept", "escrow-refund",
                         "small-context", "medium-context", "integer", "data", "data3", "spending"]],
                     ["left", "right", "--inputs", "data", "--variation", "baseline"],
+                    ["left", "right", "--mode", "function", "--inputs", "data3"],
                     ["left", "right", "--raw-context"],
                     ["old", "new", "--datum", "-h"],
                     ["old", "new", "--redeemer", "--help"],

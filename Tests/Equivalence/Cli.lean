@@ -105,6 +105,7 @@ open _root_.Equivalence.Cli (parse)
   for args in [["--max-inputs", "-1"], ["--max-outputs"], ["--max-signers", "oops"],
       ["--max-earlier-spending-redeemers", "-1"],
       ["--language", "PlutusV1"], ["--raw-context"],
+      ["--mode", "function", "--inputs", "data3"],
       ["--mode", "function", "--max-inputs", "2"],
       ["--mode", "function", "--max-earlier-spending-redeemers", "0"],
       ["--max-inputs", "2", "--mode", "function"]] do

@@ -59,7 +59,7 @@ Budgeted checks use the bundled post-Conway cost model (V3: E; V1/V2: D).
   --redeemer DATA                                       Fix the redeemer (textual Plutus Data)
   --datum DATA                                          Fix the spending datum (textual Plutus Data); other context fields remain symbolic
   DATA shorthand: a bare integer n becomes I n. For bytes, use B #HEX.
-  --inputs integer|data|data3                            Function input domain (default integer)
+  --inputs integer|data                                  Function input domain (default integer)
   --format FORMAT                                       textual, flat, flat_hex, single_cbor_hex (default), double_cbor_hex, blueprint
                                                         Auto: .uplc is textual; .json (including plutus.json) is blueprint
   --format-old FORMAT                                  Override the OLD script format
@@ -382,9 +382,8 @@ private def emitIdenticalSource (c : Config) (header : Name → String) : IO Uni
   let some query := (queries c)[0]?
     | throw <| IO.userError "No function query to export"
   let (cpu, memory) := c.budget.getD (0, 0)
-  let binders := if c.inputs == "data3" then "datum redeemer context" else "input"
   writeLeanExport file (header exportNamespace ++
-    s!"\n-- Identical decoded programs establish equivalence without evaluating them.\nexample : {query.declaration} {exportNamespace}.old.script {exportNamespace}.new.script {cpu} {memory} {c.toConfig.isV3 0} {c.budget.isSome} {c.steps} := by\n  intro {binders}\n  exact Or.inl rfl\n")
+    s!"\n-- Identical decoded programs establish equivalence without evaluating them.\nexample : {query.declaration} {exportNamespace}.old.script {exportNamespace}.new.script {cpu} {memory} {c.toConfig.isV3 0} {c.budget.isSome} {c.steps} := by\n  intro input\n  exact Or.inl rfl\n")
 
 private def emitSource (env : Environment) (c : Config) (header : Name → String)
     (checkedResults : Array (Option Blaster.Smt.Result) := #[])

@@ -1,0 +1,84 @@
+{
+  "cases": [
+    {
+      "id": "ecd--aiken",
+      "scenario": "ecd",
+      "script": "equivalence/examples/ecd/Aiken_1.1.19_SjoerdVisscher_euclid.cbor_hex",
+      "binary_sha256": "f4f77a472727fce4e8cab7a3e0d9025215391999f0402c0d8eca1eeb0eb9b193",
+      "partner": "equivalence/examples/ecd/Aiken_1.1.19_SjoerdVisscher_paired.cbor_hex",
+      "partner_binary_sha256": "2cb130b96b6b896e3864e88676703339adcea10f923acf5f05d7474bda6fadc8",
+      "validator": false,
+      "ecd": true
+    },
+    {
+      "id": "factorial--aiken",
+      "scenario": "factorial",
+      "script": "equivalence/examples/factorial/Aiken_1.1.19_SjoerdVisscher_balanced.cbor_hex",
+      "binary_sha256": "10fdf86df7de4aa2b69b4ca35aebb6f9ba312742451c443061642969236f51d4",
+      "partner": "equivalence/examples/factorial/Aiken_1.1.19_SjoerdVisscher_tail.cbor_hex",
+      "partner_binary_sha256": "6543c0989c80592c57f4fd12c97260796d1b8c6d024ddf387b70f2426d79dcc3",
+      "validator": false,
+      "ecd": false
+    },
+    {
+      "id": "factorial_naive_recursion--aiken",
+      "scenario": "factorial_naive_recursion",
+      "script": "equivalence/examples/factorial_naive_recursion/Aiken_1.1.19_SjoerdVisscher_direct.cbor_hex",
+      "binary_sha256": "63d0147195672dc11c3b1d441c94a3e3c73ba29238ebdb68170ffb23da13ae29",
+      "partner": "equivalence/examples/factorial_naive_recursion/Aiken_1.1.19_SjoerdVisscher_higher-order.cbor_hex",
+      "partner_binary_sha256": "590a81ac396873b8f148dab774a09888ec484efc7008ea8ee122f03b54757bb0",
+      "validator": false,
+      "ecd": false
+    },
+    {
+      "id": "fibonacci--aiken",
+      "scenario": "fibonacci",
+      "script": "equivalence/examples/fibonacci/Aiken_1.1.19_KtorZ_prepacked.cbor_hex",
+      "binary_sha256": "636c7486c68775bcd1e8c5d3c2164386832b5c600845b2dd186b5767fcbc8211",
+      "partner": "equivalence/examples/fibonacci/Aiken_1.1.19_KtorZ_tailrec.cbor_hex",
+      "partner_binary_sha256": "1fa978e6f45c678942c93e62b2349e268a838e426fc19d44b2807c211c4fdde4",
+      "validator": false,
+      "ecd": false
+    },
+    {
+      "id": "fibonacci_naive_recursion--aiken",
+      "scenario": "fibonacci_naive_recursion",
+      "script": "equivalence/examples/fibonacci_naive_recursion/Aiken_1.1.17_KtorZ.cbor_hex",
+      "binary_sha256": "03f34c4326e8cacfafcad15a35eebfac2b6d77f55ea59e99dfdda57000023cee",
+      "partner": "equivalence/examples/fibonacci_naive_recursion/Aiken_1.1.24_KtorZ.cbor_hex",
+      "partner_binary_sha256": "c0c5fd69e166c35ba59211c1b72bc85da1b63e668f0aa087471d9422b6d07a09",
+      "validator": false,
+      "ecd": false
+    },
+    {
+      "id": "htlc--aiken",
+      "scenario": "htlc",
+      "script": "equivalence/examples/htlc/Aiken_1.1.19_SjoerdVisscher_direct.cbor_hex",
+      "binary_sha256": "b89e1f9a6fa40bcbb7be103fab91944a5559547c5b72f9bce62d8e80f20bac7f",
+      "partner": "equivalence/examples/htlc/Aiken_1.1.19_SjoerdVisscher_recursive.cbor_hex",
+      "partner_binary_sha256": "39cf2ed69fe766289ca08d1486e685d1c2dbdc575db6b168f55fd4ecea5138ca",
+      "validator": true,
+      "ecd": false
+    },
+    {
+      "id": "linear_vesting--aiken",
+      "scenario": "linear_vesting",
+      "script": "equivalence/examples/linear_vesting/Aiken_1.1.19_SjoerdVisscher_ceiling.cbor_hex",
+      "binary_sha256": "25e5247224c8bba67e8eb5e4a69871387a164b352631c162000f6ed94f001afd",
+      "partner": "equivalence/examples/linear_vesting/Aiken_1.1.19_SjoerdVisscher_floor.cbor_hex",
+      "partner_binary_sha256": "c7428fbec0e4f8b616730f1bbcfe266e6873be67f9221c32ca8e035af27eb3cc",
+      "validator": true,
+      "ecd": false
+    },
+    {
+      "id": "two_party_escrow--aiken",
+      "scenario": "two_party_escrow",
+      "script": "equivalence/examples/two_party_escrow/Aiken_1.1.19_SjoerdVisscher_aggregate.cbor_hex",
+      "binary_sha256": "161d466690d78fee454ffb9fa4e0d6dc82ab2f80262821f01011056ba456612f",
+      "partner": "equivalence/examples/two_party_escrow/Aiken_1.1.19_SjoerdVisscher_threshold.cbor_hex",
+      "partner_binary_sha256": "f8796ec48ad5414e970798136705734e584cd56bee1002d451b0d920cc5e90d0",
+      "validator": true,
+      "ecd": false
+    }
+  ]
+}

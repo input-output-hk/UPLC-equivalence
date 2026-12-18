@@ -67,7 +67,7 @@ private def balance (f : Fields) (inputs : List Input) (outputs : List Output)
     as the symbolic generator. Invalid or repaired models are never accepted
     without independently validating the full context and reproducing behavior. -/
 def modelContexts (limits : Limits) (model : List String) (minting := false)
-    (withdrawal := false) : List Data := Id.run do
+    (withdrawal := false) (continuingOnly := false) : List Data := Id.run do
   let data := model.filterMap PlutusCore.Smt.Model.dataBinding
   let integers := model.filterMap Blaster.Smt.Model.integerBinding
   let bytes := model.filterMap PlutusCore.Smt.Model.byteStringBinding
@@ -87,6 +87,13 @@ def modelContexts (limits : Limits) (model : List String) (minting := false)
     scriptTxId := key "scriptTxId" d.scriptTxId, scriptIndex := number "scriptIndex" d.scriptIndex
     datum := limits.datum.getD (raw "datum" d.datum), redeemer := limits.redeemer.getD (raw "redeemer" d.redeemer)
     validRange := raw "validRange" d.validRange, unused := unusedFromModel data d.unused }
+  let mut candidates := []
+  if spending then
+    if let some time := integers.lookup "dispatchTime" then
+      if let some amount := integers.lookup "dispatchAmount" then
+        candidates := [continuing f.datum f.redeemer time amount]
+  -- The continuing probe cannot claim a witness from a repaired or generic transaction.
+  if continuingOnly then return candidates
   let sanitized := sanitize f
   let earlierEntries := (List.range limits.maxEarlierSpendingRedeemers).map fun i =>
     let stem := earlierRedeemerStem i
@@ -118,7 +125,6 @@ def modelContexts (limits : Limits) (model : List String) (minting := false)
     let signers := keys.take count
     let sorted := (signers.mergeSort (fun a b => decide (a.data ≤ b.data))).eraseDups
     (if signers == sorted then [signers] else [signers, sorted]).map (·.map Data.B)
-  let mut candidates := []
   for inputCount in List.range (limits.maxInputs + 1) do
     let inputs := inputs.take inputCount
     let totalAda := (inputs.map (·.ada)).sum

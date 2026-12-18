@@ -60,23 +60,23 @@ def Case.facts (candidate : Case) : List Fact :=
 def Case.holds (candidate : Case) (datum redeemer : Data) : Bool :=
   candidate.facts.all (·.holds datum redeemer)
 
-/-- Evaluate the ordered partition on concrete datum and redeemer values. -/
+/-- Evaluate the ordered partition on concrete Data arguments. -/
 def partitionHolds (cases : Array Case) (index : Nat) (datum redeemer : Data) : Bool :=
   select (cases.toList.map (·.holds datum redeemer)) index
+
+def partitionGuard (cases : Array Case) (index : Nat) (datum redeemer : Expr) : MetaM Expr := do
+  unless index ≤ cases.size do throwError "Dispatch partition index out of range"
+  let guards := cases.toList.map fun candidate => factsGuard candidate.facts datum redeemer
+  return mkApp2 (mkConst ``select) (← mkListLit (mkConst ``Bool) guards) (toExpr index)
 
 /-- Restrict the full context schema rather than treating parameterized search
     patterns as a proof of coverage. The extra part covers all unmatched inputs. -/
 def partitionProposition (cases : Array Case) (index : Nat)
-    (limits : ValidContext.Limits) (predicate : Expr) : MetaM Expr := do
-  unless index ≤ cases.size do throwError "Dispatch partition index out of range"
+    (limits : ValidContext.Limits) (predicate : Expr) (shared := false) : MetaM Expr := do
   let restriction ← withLocalDeclD `datum (mkConst ``Data) fun datum =>
     withLocalDeclD `redeemer (mkConst ``Data) fun redeemer => do
-      let guards := cases.toList.map fun candidate =>
-        candidate.facts.foldr (fun fact rest =>
-          mkApp2 (mkConst ``Bool.and)
-            (mkApp3 (mkConst ``Fact.holds) (toExpr fact) datum redeemer) rest) (toExpr true)
-      let guard := mkApp2 (mkConst ``select) (← mkListLit (mkConst ``Bool) guards) (toExpr index)
+      let guard ← partitionGuard cases index datum redeemer
       mkLambdaFVars #[datum, redeemer] guard
-  ValidContext.proposition limits predicate (restriction := some restriction)
+  ValidContext.proposition limits predicate (restriction := some restriction) (shared := shared)
 
 end Equivalence.Dispatch

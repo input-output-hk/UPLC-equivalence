@@ -119,7 +119,8 @@ def Config.validate (c : Config) : Except String Unit := do
     unless c.spending do throw s!"--purpose {c.purpose} requires validator mode"
     if c.mixedLanguages then throw "function comparison requires matching languages"
     if c.maxEarlierSpendingRedeemers != 0 then throw "earlier spending redeemer limit is a validator option"
-    if c.splitDispatch then throw "--split-dispatch is a validator option"
+    if c.splitDispatch && c.inputs == "integer" then
+      throw "--split-dispatch requires --inputs data in function mode"
     if c.datum.isSome then throw "--datum is a validator option"
     if c.redeemer.isSome then throw "--redeemer is a validator option"
     unless ["integer", "data"].contains c.inputs do
@@ -138,8 +139,8 @@ def Config.validate (c : Config) : Except String Unit := do
       if c.maxEarlierSpendingRedeemers != 0 then
         throw "--max-earlier-spending-redeemers requires --purpose spend"
       if c.splitDispatch then throw "--split-dispatch requires --purpose spend"
-    else if c.usesV2 && c.splitDispatch then
-      throw "--split-dispatch requires two PlutusV3 validators"
+    else if c.mixedLanguages && c.splitDispatch then
+      throw "--split-dispatch requires matching validator languages"
 
 def Config.spendingValidityDeclaration (c : Config) : Name :=
   if c.mixedLanguages then ``Context.validSharedArguments
@@ -395,11 +396,17 @@ def queryPredicate (c : Config) (query : Query) (programs : Array Expr) : MetaM 
     let guarded ← mkArrow premise body
     Meta.mkLambdaFVars #[args] guarded
 
-def queryProposition (c : Config) (query : Query) (programs : Array Expr) : MetaM Expr := do
-  let predicate ← queryPredicate c query programs
-  if c.mode == "function" then return predicate
-  ValidContext.proposition c.toLimits predicate (shared := c.spending && c.usesV2)
+private def applyPredicate (c : Config) (predicate : Expr)
+    (datum redeemer : Option Expr := none) : MetaM Expr := do
+  if c.mode == "function" then
+    let some input := datum | return predicate
+    let .forallE _ _ body _ ← Meta.whnf predicate | throwError "Expected a Data function query"
+    return body.instantiate1 input
+  ValidContext.proposition c.toLimits predicate datum redeemer (shared := c.spending && c.usesV2)
     (minting := c.minting) (withdrawal := c.withdrawal)
+
+def queryProposition (c : Config) (query : Query) (programs : Array Expr) : MetaM Expr := do
+  applyPredicate c (← queryPredicate c query programs)
 
 def report (verdict explanation : String) (fields : List (String × Json) := []) : Json :=
   Json.mkObj ([("verdict", toJson verdict), ("explanation", toJson explanation)] ++ fields)
@@ -451,9 +458,12 @@ private def validatorArgumentFields (c : Config)
 abbrev ReplayConverter :=
   List PlutusCore.UPLC.Term.Term → Except String (Option (List PlutusCore.UPLC.Term.Term))
 
+abbrev ReplayScope := PlutusCore.Data.Data → PlutusCore.Data.Data → Bool
+
 private def replayWitnessChecked (c : Config) (oldProgram newProgram : PlutusCore.UPLC.Term.Program)
     (model : List String) (reverse acceptanceOnly : Bool)
-    (convert : Option ReplayConverter) : Except String Json := do
+    (convert : Option ReplayConverter) (scope : Option ReplayScope := none)
+    (continuingOnly := false) : Except String (Json × List String) := do
   let newArguments ← if c.newContext.isSome then do
       let some convert := convert | throw "The context converter is unavailable."
       pure convert
@@ -496,29 +506,38 @@ private def replayWitnessChecked (c : Config) (oldProgram newProgram : PlutusCor
     if checksLedger c && !validLedgerContext c context then return none
     else replay (Queries.contextArgs context) (PlutusCore.Data.toDetailedJson context)
   -- Optimization can reduce a universally false query to False without asking
-  -- Z3 for a model. Try zero inputs too, but still require a successful replay.
+  -- Z3 for a model. Only unrestricted function replay may try an extra zero
+  -- input. Dispatch must reproduce the difference within the reported case.
   if checksLedger c then
-    for context in ValidContext.modelContexts c.toLimits model c.minting c.withdrawal ++
-        ValidContext.modelContexts c.toLimits [] c.minting c.withdrawal do
-      if let some witness ← replayContext context then return witness
+    -- Generate default transactions only if the model failed to replay.
+    let models := if continuingOnly || model.isEmpty then [model] else [model, []]
+    for bindings in models do
+      for context in ValidContext.modelContexts c.toLimits bindings c.minting c.withdrawal continuingOnly do
+        if let some allowed := scope then
+          let some frame := Context.unpackSpendingContext context | continue
+          unless allowed frame.datum frame.redeemer do continue
+        if let some witness ← replayContext context then return (witness, bindings)
   else if c.inputs == "data" then
-    let candidates := (model.filterMap PlutusCore.Smt.Model.dataBinding).map Prod.snd ++ [.I 0]
+    let decode := fun binding => (PlutusCore.Smt.Model.dataBinding binding).map Prod.snd
+    let candidates := match scope with
+      | none => model.filterMap decode ++ [PlutusCore.Data.Data.I 0]
+      | some allowed => ((model.findSome? decode).filter (fun x => allowed x (.I 0))).toList
     for context in candidates do
-      if let some witness ← replayContext context then return witness
+      if let some witness ← replayContext context then return (witness, model)
   else
     let candidates := model.filterMap modelInteger ++ [0]
     for n in candidates do
       if let some witness ← replay (Queries.args n) (toJson n) then
-        return witness
+        return (witness, model)
   let kind := if c.inputs == "integer" then "an integer" else "a Data"
-  return Json.mkObj [("replayed", toJson false), ("model", toJson (model.map String.trim)),
-    ("reason", toJson s!"Could not extract and replay {kind} witness from Blaster's model.")]
+  return (Json.mkObj [("replayed", toJson false), ("model", toJson (model.map String.trim)),
+    ("reason", toJson s!"Could not extract and replay {kind} witness from Blaster's model.")], model)
 
 def replayWitness (c : Config) (oldProgram newProgram : PlutusCore.UPLC.Term.Program)
     (model : List String) (reverse := false) (acceptanceOnly := false)
     (convert : Option ReplayConverter := none) : Json :=
   match replayWitnessChecked c oldProgram newProgram model reverse acceptanceOnly convert with
-  | .ok witness => witness
+  | .ok (witness, _) => witness
   | .error reason => Json.mkObj [("replayed", toJson false), ("reason", toJson reason)]
 
 def replayCounterexample (c : Config) (oldProgram newProgram : PlutusCore.UPLC.Term.Program)
@@ -531,6 +550,16 @@ def replayOldAcceptance (c : Config) (oldProgram newProgram : PlutusCore.UPLC.Te
 
 private def replayConfirmed (witness : Json) : Bool :=
   (witness.getObjValAs? Bool "replayed").toOption == some true
+
+/-- Return the bindings that reproduced the regression so final replay starts
+    with the same transaction, even when only the default was in scope. -/
+def replayDispatch? (c : Config) (oldProgram newProgram : PlutusCore.UPLC.Term.Program)
+    (model : List String) (reverse : Bool) (convert : Option ReplayConverter)
+    (scope : ReplayScope) (continuingOnly := false) : Option (List String) := do
+  let (witness, bindings) ←
+    (replayWitnessChecked c oldProgram newProgram model reverse false convert (some scope) continuingOnly).toOption
+  guard (replayConfirmed witness)
+  return bindings
 
 /-- Keep goal construction, speculative search and proof queries on the same
     deadline and error policy. -/
@@ -546,11 +575,27 @@ private def runDispatchQuery (c : Config) (goal : MetaM Expr) (name : String)
     observer.message s!"Dispatch case could not be checked [{name}]: {← error.toMessageData.toString}"
     pure (.Undetermined, "error")
 
+private def Config.dispatchDomain (c : Config) : Dispatch.Domain :=
+  if c.mode == "validator" then .spending else .data
+
+private def dispatchFields (candidate : Dispatch.Case) : List (String × Json) :=
+  candidate.fields.map fun (name, pattern) => (name, toJson pattern.describe)
+
+/-- Restrict the ordinary guarded validator query to one continuing transaction. -/
+private def continuingGoal (candidate : Dispatch.Case) (predicate : Expr) : MetaM Expr :=
+  candidate.propositionWith fun datum redeemer =>
+    Meta.withLocalDeclD `dispatchTime (mkConst ``Int) fun time =>
+    Meta.withLocalDeclD `dispatchAmount (mkConst ``Int) fun amount => do
+      let raw := mkApp4 (mkConst ``ValidContext.continuing) datum redeemer time amount
+      let args := mkApp (mkConst ``Queries.contextArgs) raw
+      Meta.mkForallFVars #[time, amount] (mkApp predicate args)
+
 /-- Discovered cases are search subsets, not an exhaustive proof partition.
 A result is promoted to the original domain only after independent native replay.
 An unsuccessful search is followed by an exhaustive proof partition. -/
 private def searchDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC.Term.Program)
-    (convert : Option ReplayConverter) (programs : Array Expr) (discovery : Dispatch.Discovery) (info : Option (IO.Ref Json))
+    (convert : Option ReplayConverter) (programs : Array Expr) (discovery : Dispatch.Discovery)
+    (info : Option (IO.Ref Json))
     (diagnostics : Option (IO.Ref (Array (String × Json)))) (observer : Solver.Observer) : MetaM (Option (Array Blaster.Smt.Result)) := do
   let plan := queryPlan c
   let mut tried : Array Json := #[]
@@ -561,47 +606,61 @@ private def searchDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC
     ("facts", toJson discovery.factCount), ("cases", toJson tried),
     ("winning_case", winner), ("proof_fallback", toJson "original full domain")]
   observer.message s!"Dispatch discovery: {discovery.cases.size} cases, {discovery.factCount} facts{if discovery.limited then " (discovery limit reached: " ++ String.intercalate ", " discovery.limitReasons.toList ++ ")" else ""}"
+  let mut tryContinuing := checksLedger c && c.bounded && c.budget.isNone &&
+    c.newContext.isNone && Dispatch.allowsContinuing c.toLimits
   for (candidate, index) in discovery.cases.zipIdx do
+    -- Give the first eligible case one extra probe per direction. A miss
+    -- always falls through to the ordinary case.
+    let mut probes := [(candidate, false)]
+    if tryContinuing then
+      if let some probe := candidate.continuing? then
+        probes := (probe, true) :: probes
+        tryContinuing := false
     let mut outcomes := []
-    let label := s!"dispatch_{index}"
-    let caseReport := fun outcomes extra => Json.mkObj ([
-      ("id", toJson index), ("datum", toJson candidate.datum.describe),
-      ("redeemer", toJson candidate.redeemer.describe), ("exclusions", toJson candidate.exclusions),
+    let label := s!"dispatch_search_{index}"
+    let caseReport := fun outcomes extra => Json.mkObj (dispatchFields candidate ++ [
+      ("id", toJson index), ("exclusions", toJson candidate.exclusions),
       ("queries", Json.mkObj outcomes)] ++ extra)
-    let replayModel := fun bindings reverse => do
-      let model ← candidate.model bindings
-      let probe := { c with
-        datum := candidate.datum.value "dispatch_datum" bindings
-        redeemer := candidate.redeemer.value "dispatch_redeemer" bindings }
-      if replayConfirmed (replayCounterexample probe oldProgram newProgram model reverse convert) then some model else none
+    let replayModel := fun (candidate : Dispatch.Case) bindings reverse continuingOnly => do
+      let (datum, redeemer, model) ← candidate.decodeModel bindings
+      let probe := if checksLedger c then { c with datum := some datum, redeemer := some redeemer } else c
+      let replayed ← replayDispatch? probe oldProgram newProgram model reverse convert candidate.holds continuingOnly
+      -- decodeModel prefixes the two inputs pinned by probe. Keep them even
+      -- when replay used defaults for the remaining transaction fields.
+      return if checksLedger c && replayed.isEmpty then model.take 2 else replayed
     observer.message s!"Starting: {label}: {candidate.describe}"
     for ((id, declaration), queryIndex) in plan.zipIdx do
-      unless id == .noRegression || id == .reverseNoRegression do continue
+      unless c.mode == "function" || id == .noRegression || id == .reverseNoRegression do continue
       let query := id.query declaration
       let name := label ++ "_" ++ id.name
+      let reverse := query.sides[0]? == some 1
+      let confirmed := fun (model : List String) outcomes extra (label : String) => do
+        let record := caseReport outcomes (("replayed", toJson true) :: extra)
+        if let some ref := info then ref.set (summary (tried.push record) record)
+        observer.message s!"Finished: {label}: regression confirmed by native replay in the original domain"
+        let results := Array.replicate plan.size (.Undetermined : Blaster.Smt.Result)
+        return some (results.set! queryIndex (.Falsified model))
       -- Literal/shape dispatch can already distinguish the scripts on a valid
       -- default context. Z3 is needed only when other fields must be discovered.
-      if let some model := replayModel [] (query.sides[0]? == some 1) then
-        let record := caseReport (outcomes ++ [(query.name, toJson "native_falsified")])
-          [("replayed", toJson true), ("native_probe", toJson true)]
-        tried := tried.push record
-        if let some ref := info then ref.set (summary tried record)
-        observer.message s!"Finished: {name}: native probe confirmed a regression in the original domain"
-        return some ((Array.replicate plan.size (.Undetermined : Blaster.Smt.Result)).set! queryIndex (.Falsified model))
-      let goal := do
-        let predicate ← queryPredicate c query programs
-        candidate.proposition c.toLimits predicate
-      let (result, resultStatus) ← runDispatchQuery c goal name diagnostics observer
-      outcomes := outcomes ++ [(query.name, toJson resultStatus)]
-      if let .Falsified bindings := result then
-        if let some model := replayModel bindings (query.sides[0]? == some 1) then
-          let record := caseReport outcomes [("replayed", toJson true)]
-          tried := tried.push record
-          if let some ref := info then ref.set (summary tried record)
-          observer.message s!"Finished: {name}: regression confirmed by native replay in the original domain"
-          let results := (Array.replicate plan.size (.Undetermined : Blaster.Smt.Result)).set! queryIndex (.Falsified model)
-          return some results
-        observer.message s!"Finished: {name}: countermodel did not pass strict decoding and native replay"
+      if let some model := replayModel candidate [] reverse false then
+        return ← confirmed model (outcomes ++ [(query.name, toJson "native_falsified")])
+          [("native_probe", toJson true)] name
+      for (probe, continuingOnly) in probes do
+        let suffix := if continuingOnly then "_continuing" else ""
+        let label := name ++ suffix
+        if continuingOnly then observer.message s!"Starting: {label}: {probe.describe}"
+        let goal := do
+          let predicate ← queryPredicate c query programs
+          if continuingOnly then continuingGoal probe predicate
+          else probe.propositionWith fun datum redeemer =>
+            applyPredicate c predicate (some datum) (some redeemer)
+        let (result, outcome) ← runDispatchQuery c goal label diagnostics observer
+        outcomes := outcomes ++ [(query.name ++ suffix, toJson outcome)]
+        if let .Falsified bindings := result then
+          if let some model := replayModel probe bindings reverse continuingOnly then
+            let extra := if continuingOnly then [("continuing_output", toJson true)] else []
+            return ← confirmed model outcomes extra label
+          observer.message s!"Finished: {label}: countermodel did not pass strict decoding and native replay"
     tried := tried.push (caseReport outcomes [])
     if let some ref := info then ref.set (summary tried Json.null)
   if let some ref := info then ref.set (summary tried Json.null)
@@ -617,7 +676,7 @@ private def proveDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC.
     MetaM (Array (Option Blaster.Smt.Result) × Option (List String)) := do
   let plan := queryPlan c
   let comparisons := plan.zipIdx.filter fun ((id, _), _) =>
-    id == .preserved || id == .reversePreserved
+    c.mode == "function" || id == .preserved || id == .reversePreserved
   let mut cached : Array (Option Blaster.Smt.Result) := Array.replicate plan.size none
   let mut oldAcceptanceModel : Option (List String) := none
   let mut allValid := Array.replicate plan.size true
@@ -635,18 +694,17 @@ private def proveDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC.
   observer.message s!"Dispatch proof partition: {discovery.cases.size + 1} cases, including the catch-all"
   for index in [:discovery.cases.size + 1] do
     let candidate := discovery.cases[index]?
-    let label := if candidate.isSome then s!"dispatch_{index}" else "dispatch_catch_all"
+    let label := if candidate.isSome then s!"dispatch_proof_{index}" else "dispatch_proof_catch_all"
     let mut outcomes := []
-    let caseReport := fun outcomes extra => Json.mkObj ([
+    let fields := dispatchFields (candidate.getD { domain := c.dispatchDomain })
+    let caseReport := fun outcomes extra => Json.mkObj (fields ++ [
       ("id", toJson index), ("catch_all", toJson candidate.isNone),
-      ("datum", toJson ((candidate.map (·.datum.describe)).getD "?Data")),
-      ("redeemer", toJson ((candidate.map (·.redeemer.describe)).getD "?Data")),
       ("exclusions", toJson ((candidate.map Dispatch.Case.exclusions).getD [])),
       ("excludes_previous_cases", toJson index),
       ("queries", Json.mkObj outcomes)] ++ extra)
     -- An accepting discovered input also settles nonvacuity, independently of
     -- whether that case is useful for proving preservation.
-    if oldAcceptanceModel.isNone then
+    if checksLedger c && oldAcceptanceModel.isNone then
       if let some model := candidate.bind (·.model []) then
         if replayConfirmed (replayOldAcceptance c oldProgram newProgram model convert) then
           oldAcceptanceModel := some model
@@ -656,17 +714,23 @@ private def proveDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC.
       let name := label ++ "_" ++ id.name
       let goal := do
         let predicate ← queryPredicate c query programs
-        Dispatch.partitionProposition discovery.cases index c.toLimits predicate
+        if c.mode == "function" then
+          return ← Meta.forallTelescope (← Meta.whnf predicate) fun xs body => do
+            let #[input] := xs | throwError "Expected a Data function query"
+            let guard ← Dispatch.partitionGuard discovery.cases index input (toExpr (PlutusCore.Data.Data.I 0))
+            Meta.mkForallFVars xs (← mkArrow (← Meta.mkEq guard (toExpr true)) body)
+        Dispatch.partitionProposition discovery.cases index c.toLimits predicate (shared := c.usesV2)
       let (result, resultStatus) ← runDispatchQuery c goal name diagnostics observer
       outcomes := outcomes ++ [(query.name, toJson resultStatus)]
       unless result matches .Valid do allValid := allValid.set! queryIndex false
       if let .Falsified model := result then
-        if replayConfirmed (replayCounterexample c oldProgram newProgram model (query.sides[0]? == some 1) convert) then
+        if let some replayed := replayDispatch? c oldProgram newProgram model (query.sides[0]? == some 1)
+            convert (Dispatch.partitionHolds discovery.cases index) then
           let record := caseReport outcomes [("replayed", toJson true)]
           tried := tried.push record
           if let some ref := info then ref.set (summary tried record #[] false)
           observer.message s!"Finished: {name}: regression confirmed by native replay in the original domain"
-          return ((Array.replicate plan.size none).set! queryIndex (some (.Falsified model)),
+          return ((Array.replicate plan.size none).set! queryIndex (some (.Falsified replayed)),
             oldAcceptanceModel)
         observer.message s!"Finished: {name}: countermodel did not pass strict decoding and native replay"
     tried := tried.push (caseReport outcomes [])
@@ -678,7 +742,7 @@ private def proveDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC.
       proved := proved.push id.name
   let complete := proved.size == comparisons.size
   if let some ref := info then ref.set (summary tried Json.null proved (!complete))
-  if complete then observer.message "Dispatch partition proved every preservation direction over the original full domain"
+  if complete then observer.message "Dispatch partition proved every comparison over the original full domain"
   else observer.message "Dispatch partition proof incomplete; checking remaining queries over the original full domain"
   if let some oldIndex := queryIndex? plan .oldRejected then
     cached := cached.set! oldIndex (oldAcceptanceModel.map Blaster.Smt.Result.Falsified)
@@ -751,9 +815,9 @@ def solve (env : Environment) (c : Config) (oldProgram newProgram : PlutusCore.U
     for (id, _) in plan.toList.drop checked do
       progress s!"Skipping: {id.name} ({reason})"
   let action : MetaM (Array Blaster.Smt.Result × Option (List String)) := do
-    let (dispatchResults, oldAcceptanceModel) ← if c.splitDispatch && c.mode == "validator" then
+    let (dispatchResults, oldAcceptanceModel) ← if c.splitDispatch then
         do
-          let discovery := Dispatch.discover c.toLimits oldProgram newProgram c.dispatchCaseLimit
+          let discovery := Dispatch.discover c.toLimits oldProgram newProgram c.dispatchCaseLimit c.dispatchDomain (c.isV3 0)
           if let some found ← searchDispatch c oldProgram newProgram convert programs discovery dispatchInfo diagnostics observer then
             pure (found.map some, none)
           else proveDispatch c oldProgram newProgram convert programs discovery dispatchInfo diagnostics observer

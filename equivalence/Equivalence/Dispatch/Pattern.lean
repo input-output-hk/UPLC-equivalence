@@ -1,7 +1,7 @@
 import Equivalence.ValidContext
 import PlutusCore.Smt.Model
 
-/-! Shared Data patterns for datum and redeemer dispatch. Unmatched payloads and
+/-! Shared Data patterns for spending and function dispatch. Unmatched payloads and
 collection tails are symbolic, not sampled. Parameterized patterns guide witness
 search; proof partitions use total fact guards over the original context schema. -/
 
@@ -110,15 +110,21 @@ def Fact.holdsValue (f : Fact) (d : Data) : Bool :=
 def Fact.holds (f : Fact) (datum redeemer : Data) : Bool :=
   (f.path.read datum redeemer).any f.holdsValue
 
-def Path.describe (p : Path) : String :=
-  (match p.root with | .datum => "datum" | .redeemer => "redeemer" | .context => "context") ++ String.join (p.steps.map fun step =>
+/-- Use the same conjunction for dispatch assumptions and proof partitions. -/
+def factsGuard (facts : List Fact) (datum redeemer : Expr) : Expr :=
+  facts.foldr (fun fact rest =>
+    mkApp2 (mkConst ``Bool.and)
+      (mkApp3 (mkConst ``Fact.holds) (toExpr fact) datum redeemer) rest) (toExpr true)
+
+def Path.describe (p : Path) (datumName := "datum") : String :=
+  (match p.root with | .datum => datumName | .redeemer => "redeemer" | .context => "context") ++ String.join (p.steps.map fun step =>
     match step with
     | .field n => s!".field[{n}]" | .item n => s!".item[{n}]"
     | .key n => s!".key[{n}]" | .value n => s!".value[{n}]")
 
-def Fact.exclusion? : Fact → Option String
-  | .notEqual p d => some s!"{p.describe} ≠ {d}"
-  | .notTag p n => some s!"{p.describe}.tag ≠ {n}"
+def Fact.exclusion? (datumName : String) : Fact → Option String
+  | .notEqual p d => some s!"{p.describe datumName} ≠ {d}"
+  | .notTag p n => some s!"{p.describe datumName}.tag ≠ {n}"
   | _ => none
 
 inductive Pattern where
@@ -299,7 +305,12 @@ partial def Pattern.value (p : Pattern) (name : String) (model : List String) : 
       decode model (name ++ "_tail") PlutusCore.Smt.Model.mapBinding
     return .Map (values ++ rest)
 
+inductive Domain where
+  | spending | data
+  deriving Repr, BEq
+
 structure Case where
+  domain : Domain := .spending
   datum : Pattern := .any
   redeemer : Pattern := .any
   conditions : List Fact := []
@@ -311,7 +322,8 @@ def Case.normalize (c : Case) : Option Case := do
   let mut conditions := []
   for fact in c.conditions do
     let pattern ← match fact.path.root with
-      | .datum => some c.datum | .redeemer => some c.redeemer | .context => none
+      | .datum => some c.datum | .redeemer => some c.redeemer
+      | .context => none
     match pattern.factTruth fact with
     | some true => pure ()
     | some false => none
@@ -323,25 +335,50 @@ def Case.withRedeemer (c : Case) (value : Data) : Option Case := do
   unless c.redeemer.matches value do none
   { c with redeemer := .literal value }.normalize
 
-def Case.exclusions (c : Case) : List String := c.conditions.filterMap Fact.exclusion?
+def Case.exclusions (c : Case) : List String :=
+  c.conditions.filterMap (Fact.exclusion? (if c.domain == .data then "input" else "datum"))
+
+def Case.fields (c : Case) : List (String × Pattern) :=
+  match c.domain with
+  | .data => [("input", c.datum)]
+  | .spending => [("datum", c.datum), ("redeemer", c.redeemer)]
 
 def Case.describe (c : Case) : String :=
-  s!"datum={c.datum.describe}; redeemer={c.redeemer.describe}" ++
+  String.intercalate "; " (c.fields.map fun (name,p) => s!"{name}={p.describe}") ++
     (if c.exclusions.isEmpty then "" else "; " ++ String.intercalate "; " c.exclusions)
 
-def Case.proposition (c : Case) (limits : ValidContext.Limits) (predicate : Expr) : MetaM Expr := do
-  let specs := c.datum.binders "dispatch_datum" ++ c.redeemer.binders "dispatch_redeemer"
+/-- Pick representative constructor tags and byte strings for a small
+continuing-output search. Preserve integer binders and explicit literals.
+Use the signer address when the observed fields allow it. -/
+private partial def Pattern.sampleFields (p : Pattern) (address : Data) : Pattern :=
+  match p with
+  | .constr tag fields _ =>
+    if !fields.isEmpty && p.matches address then .literal address
+    else .constr (some (tag.getD 0)) (fields.map (·.sampleFields address)) true
+  | .bytes => .literal (.B "")
+  | _ => p
+
+def Case.continuing? (c : Case) : Option Case := do
+  let .constr _ fields _ := c.datum | none
+  guard (fields.contains .integer)
+  let address := Context.pubKeyAddress ({} : ValidContext.Input).addressHash
+  { c with datum := c.datum.sampleFields address }.normalize
+
+-- Only bind arguments present in the domain. Unused roots have no pattern variables.
+private def Case.redeemerPattern (c : Case) : Pattern :=
+  if c.domain == .data then .literal (.I 0) else c.redeemer
+
+def Case.propositionWith (c : Case) (build : Expr → Expr → MetaM Expr) : MetaM Expr := do
+  let specs := c.datum.binders "dispatch_datum" ++ c.redeemerPattern.binders "dispatch_redeemer"
   let rec bind (remaining : List (Name × Expr)) (values : List (Name × Expr)) : MetaM Expr := do
     match remaining with
     | [] =>
       let find := fun name => (values.lookup name).get!
       let datum ← c.datum.expression "dispatch_datum" find
-      let redeemer ← c.redeemer.expression "dispatch_redeemer" find
-      let goal ← ValidContext.proposition limits predicate
-        (fixedDatum := some datum) (fixedRedeemer := some redeemer)
+      let redeemer ← c.redeemerPattern.expression "dispatch_redeemer" find
+      let goal ← build datum redeemer
       if c.conditions.isEmpty then return goal
-      let assumptions := c.conditions.foldr (fun fact rest =>
-        mkApp2 (mkConst ``Bool.and) (mkApp3 (mkConst ``Fact.holds) (toExpr fact) datum redeemer) rest) (toExpr true)
+      let assumptions := factsGuard c.conditions datum redeemer
       -- Keep primitive quantifiers in front of the branch premise. Blaster
       -- accepts prenex queries, not a premise followed by more quantifiers.
       forallTelescope goal fun variables body => do
@@ -350,6 +387,10 @@ def Case.proposition (c : Case) (limits : ValidContext.Limits) (predicate : Expr
       withLocalDeclD name type fun value => do
         mkForallFVars #[value] (← bind rest ((name,value) :: values))
   bind specs []
+
+def Case.proposition (c : Case) (limits : ValidContext.Limits) (predicate : Expr) : MetaM Expr :=
+  c.propositionWith fun datum redeemer =>
+    ValidContext.proposition limits predicate (some datum) (some redeemer)
 
 -- Bind concrete pattern values back into the existing strict model decoder.
 -- These strings are decoder input, never submitted as SMT commands.
@@ -369,15 +410,25 @@ partial def modelData : Data → String
 where
   list (items : List Data) : String := items.foldr (fun d rest => s!"(List.cons {modelData d} {rest})") "List.nil"
 
-def Case.model (c : Case) (model : List String) : Option (List String) := do
+private def modelBinding (name : String) (value : Data) : Option String := do
+  let binding := name ++ ": " ++ modelData value
+  guard ((PlutusCore.Smt.Model.dataBinding binding).map Prod.snd == some value)
+  return binding
+
+/-- Keep the decoded inputs alongside the bindings so replay can fix the
+validator domain without decoding the pattern a second time. -/
+def Case.decodeModel (c : Case) (model : List String) : Option (Data × Data × List String) := do
   let datum ← c.datum.value "dispatch_datum" model
-  let redeemer ← c.redeemer.value "dispatch_redeemer" model
-  unless c.conditions.all (·.holds datum redeemer) do none
-  let datumBinding := "datum: " ++ modelData datum
-  let redeemerBinding := "redeemer: " ++ modelData redeemer
-  unless (PlutusCore.Smt.Model.dataBinding datumBinding).map Prod.snd == some datum &&
-      (PlutusCore.Smt.Model.dataBinding redeemerBinding).map Prod.snd == some redeemer do none
-  return [datumBinding, redeemerBinding] ++
-    model.filter (fun b => !b.startsWith "datum: " && !b.startsWith "redeemer: ")
+  let redeemer ← c.redeemerPattern.value "dispatch_redeemer" model
+  guard (c.conditions.all (·.holds datum redeemer))
+  match c.domain with
+  | .data => return (datum, redeemer, [← modelBinding "input" datum])
+  | .spending =>
+    let rest := model.filter (fun b => !b.startsWith "datum: " && !b.startsWith "redeemer: ")
+    return (datum, redeemer, (← modelBinding "datum" datum) :: (← modelBinding "redeemer" redeemer) :: rest)
+
+def Case.model (c : Case) (model : List String) : Option (List String) := do
+  let (_, _, bindings) ← c.decodeModel model
+  return bindings
 
 end Equivalence.Dispatch

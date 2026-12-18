@@ -149,6 +149,14 @@ def context (f : Fields := {}) (inputs : List Input := [{}])
   let raw := spendingContext f inputs outputs signers
   if earlierRedeemers.isEmpty then raw else Context.prependEarlierRedeemers raw earlierRedeemers
 
+/-- A balanced continuing-output witness for dispatch search. Reuse this exact
+encoding when decoding the time and amount from a candidate solver model. -/
+def continuing (datum redeemer : Data) (time amount : Int) : Data :=
+  let input : Input := { datum, ada := amount + 1 }
+  let out : Output := { datum, address := Context.scriptAddress input.addressHash, ada := amount }
+  context { datum, redeemer, validRange := Context.range time 3000000 }
+    [input] [out] [.B input.addressHash]
+
 def unpackWithEarlierRedeemers (limits : Limits) (raw : Data) :
     Option ((Fields × List Input × List Output × List Data) × List (Data × Data)) := do
   let frame ← Context.unpackSpendingContext raw

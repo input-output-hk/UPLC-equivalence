@@ -1,9 +1,10 @@
+import Equivalence.Acceptance
 import Equivalence.Dispatch.Pattern
 import PlutusCore.UPLC.BuiltinFunctions.Evaluate
 
 /-! Bounded abstract execution discovers equality dispatch through UPLC closures,
 forces, projections and decoders. Discoveries are hints, never proof assumptions.
-The same paths and Data kinds apply to both datum and redeemer, including nested
+The same paths and Data kinds apply to each Data argument, including nested
 constructors, lists, maps, byte strings and integer payloads. -/
 
 namespace Equivalence.Dispatch
@@ -13,6 +14,7 @@ open PlutusCore.UPLC.Term (Term Program Const BuiltinFun BuiltinType)
 open PlutusCore.UPLC.Builtins (ExpectedBuiltinArgs ExpectedBuiltinArg expectedArgs)
 
 private structure Scan where
+  v3 : Bool := true
   fuel : Nat := 10000
   facts : Array Fact := #[]
   limited : Bool := false
@@ -174,10 +176,10 @@ private def sequenceHead (p : Path) (s : Sequence) (offset : Nat) : M Value := d
     | .items => .data (p.child (.item offset))
     | .entries => .pair (.data (p.child (.key offset))) (.data (p.child (.value offset)))
 
-private def native (b : BuiltinFun) (args : List Value) : Value := (do
+private def native (v3 : Bool) (b : BuiltinFun) (args : List Value) : Value := (do
   let constants ← args.mapM toConst
   let value ← PlutusCore.UPLC.BuiltinFunctions.Evaluate.evaluateBuiltinFunction
-    .defaultFunSemanticsVariantE b (constants.reverse.map PlutusCore.UPLC.CekValue.CekValue.VCon)
+    (Acceptance.semanticsVariant v3) b (constants.reverse.map PlutusCore.UPLC.CekValue.CekValue.VCon)
   let .VCon c := value | none
   return ofConst c).getD .unknown
 
@@ -214,7 +216,7 @@ mutual
     | .MkNilPairData, _ => return .list dataPairTy []
     | .EqualsInteger, [a,z] | .EqualsByteString, [a,z] | .EqualsString, [a,z] | .EqualsData, [a,z] =>
       if let some fact := scalarEquality a z <|> scalarEquality z a then return .test fact
-      return native b args
+      return native (← get).v3 b args
     | .IfThenElse, [.constant (.Bool yes), a, z] => return if yes then a else z
     | .IfThenElse, [.test fact,a,z] => return if ← assume fact then a else z
     | .IfThenElse, [_, a,z] => choose [a,z]
@@ -235,7 +237,7 @@ mutual
       return if elemTy == dataTy then .node tag fields else .unknown
     | .DecodeUtf8, [.scalar (.bytes p)] => return .scalar (.text p)
     | .EncodeUtf8, [.scalar (.text p)] => return .scalar (.bytes p)
-    | _, _ => return native b args
+    | _, _ => return native (← get).v3 b args
 
   private partial def apply (f arg : Value) (depth : Nat) : M Value := do
     unless ← tick depth do return .unknown
@@ -309,7 +311,12 @@ private def sequenceSizes (facts : Array Fact) (p : Path) (s : Sequence) : List 
   let needed := facts.foldl (fun n f => match f with
     | .need q t k => if p == q && s == t then max n (min k 8) else n
     | _ => n) 0
-  return (exact ++ [(needed,true),(needed,false)]).eraseDups
+  -- Projection of a nested field only gives a lower bound. Keep room for
+  -- ignored payloads such as the staking credential of an address.
+  let sizes := if p.root == .datum && !p.steps.isEmpty && s == .fields then
+      [(needed,false),(needed,true)]
+    else [(needed,true),(needed,false)]
+  return (exact ++ sizes).eraseDups
 
 private partial def variants (facts : Array Fact) (p : Path) (depth : Nat := 0) : List Pattern := Id.run do
   if depth > 6 then return [.any]
@@ -369,22 +376,48 @@ private def groupCase (groups : Array (Pattern × Array Case)) (candidate : Case
   | some index => groups.modify index fun (redeemer,cases) =>
     (redeemer, if cases.contains candidate then cases else cases.push candidate)
 
-/-- Analyze each implementation along separate bounded decision traces. Never
-combine datum facts from one branch with redeemer facts from another. -/
-def discover (limits : ValidContext.Limits) (oldProgram newProgram : Program) (caseLimit : Nat := 16) : Discovery := Id.run do
+def allowsContinuing (limits : ValidContext.Limits) : Bool :=
+  limits.maxInputs > 0 && limits.maxOutputs > 0 && limits.maxSigners > 0
+
+/-- Build the abstract arguments once. Each trace makes its own choice of
+transaction shape before evaluating the program. -/
+private def scanArguments (limits : ValidContext.Limits) (domain : Domain) (v3 : Bool) :
+    M (List Value) :=
   let datum := limits.datum.map (fun d => ofConst (.Data d)) |>.getD (.data ⟨.datum,[]⟩)
+  if domain == .data then pure [datum] else
   let redeemer := limits.redeemer.map (fun d => ofConst (.Data d)) |>.getD (.data ⟨.redeemer,[]⟩)
   -- Some validators read datum/redeemer through the own input or redeemer
   -- map instead of ScriptInfo. Preserve those aliases in a one-own-input
   -- discovery scaffold; this does not restrict the eventual solver context.
   let external := fun i => Value.data ⟨.context,[.field i]⟩
-  let reference := ofConst (.Data (Context.outputReference ({} : ValidContext.Fields).scriptTxId))
-  let ownOutput := Value.node 0 [external 16, external 17, .node 2 [datum], .node 1 []]
-  let ownInput := Value.node 0 [reference, ownOutput]
-  let txFields := (List.range 16).map external
-  let txFields := txFields.set 0 (.dataList (if limits.maxInputs > 0 then [ownInput] else []))
-  let txFields := txFields.set 9 (.dataMap [(.node 1 [reference], redeemer)])
-  let context := Value.node 0 [.node 0 txFields,redeemer,.node 1 [reference,.node 0 [datum]]]
+  let txId := ({} : ValidContext.Fields).scriptTxId
+  let reference := ofConst (.Data (if v3 then Context.outputReference txId
+    else .Constr 0 [.Constr 0 [.B txId], .I 0]))
+  let arguments := fun (continuing : Bool) =>
+    let balance := if continuing then
+        Value.dataMap [(external 17, .dataMap [(external 18, external 19)])]
+      else external 17
+    let ownOutput := Value.node 0 [external 16, balance, .node 2 [datum], .node 1 []]
+    let ownInput := Value.node 0 [reference, ownOutput]
+    let txFields := (List.range 16).map external
+    let txFields := txFields.set 0 (.dataList (if limits.maxInputs > 0 then [ownInput] else []))
+    let txFields := txFields.set 9 (.dataMap [(.node 1 [reference], redeemer)])
+    let txFields := if continuing then
+        ((txFields.set 2 (.dataList [ownOutput])).set 7
+          (ofConst (.Data ({} : ValidContext.Fields).validRange))).set 8 (.dataList [external 20])
+      else txFields
+    if v3 then [Value.node 0 [.node 0 txFields,redeemer,.node 1 [reference,.node 0 [datum]]]]
+    else [datum, redeemer, Value.node 0 [.node 0 (txFields.take 12), .node 1 [reference]]]
+  let generic := arguments false
+  if !allowsContinuing limits then pure generic else
+  let continuing := arguments true
+  do return if (← pick 2 0) == 0 then continuing else generic
+
+/-- Analyze each implementation along separate bounded decision traces. Never
+combine datum facts from one branch with redeemer facts from another. -/
+def discover (limits : ValidContext.Limits) (oldProgram newProgram : Program)
+    (caseLimit : Nat := 16) (domain : Domain := .spending) (v3 := true) : Discovery := Id.run do
+  let arguments := scanArguments limits domain v3
   let mut groups : Array (Pattern × Array Case) := #[]
   let mut facts : Array Fact := #[]
   let mut limited := false
@@ -399,9 +432,10 @@ def discover (limits : ValidContext.Limits) (oldProgram newProgram : Program) (c
       seen := seen.push decisions
       let scan : M Unit := do
         let .Program _ body := program
-        discard (apply (← eval body [] 0) context 0)
+        let args ← arguments
+        discard (args.foldlM (fun f arg => apply f arg 0) (← eval body [] 0))
       let fuel := min remaining 10000
-      let (_, state) := scan.run { fuel, decisions }
+      let (_, state) := scan.run { fuel, decisions, v3 }
       remaining := remaining - (fuel - state.fuel)
       let queued := prioritize (pending ++ state.pending)
       let queued := queued.foldl (fun acc item =>
@@ -415,8 +449,8 @@ def discover (limits : ValidContext.Limits) (oldProgram newProgram : Program) (c
       if state.facts.any (fun fact => state.facts.any (fun other => known fact other == some false)) then continue
       let datums := limits.datum.map (fun d => [Pattern.literal d]) |>.getD (variants state.facts ⟨.datum,[]⟩)
       let redeemers := limits.redeemer.map (fun d => [Pattern.literal d]) |>.getD (variants state.facts ⟨.redeemer,[]⟩)
-      limited := limited || datums.length ≥ 16 || redeemers.length ≥ 16
       if datums.length ≥ 16 || redeemers.length ≥ 16 then
+        limited := true
         limitReasons := addReason limitReasons "pattern variant limit"
       let conditions := state.facts.toList
       for r in redeemers do
@@ -424,8 +458,8 @@ def discover (limits : ValidContext.Limits) (oldProgram newProgram : Program) (c
           let datumRestricted := d != .any || conditions.any (·.path.root == .datum)
           let redeemerRestricted := r != .any || conditions.any (·.path.root == .redeemer)
           if (limits.datum.isNone && datumRestricted) || (limits.redeemer.isNone && redeemerRestricted) then
-            if let some candidate := ({ datum := d, redeemer := r, conditions } : Case).normalize then
-              groups := groupCase groups candidate
+            let candidate : Case := { domain, datum := d, redeemer := r, conditions }
+            if let some candidate := candidate.normalize then groups := groupCase groups candidate
     limited := limited || !pending.isEmpty
     if !pending.isEmpty then
       limitReasons := addReason limitReasons (if remaining == 0 then "total scan fuel limit" else "branch trace limit")

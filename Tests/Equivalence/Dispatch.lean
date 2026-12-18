@@ -12,6 +12,30 @@ private def program (term : String) : IO PlutusCore.UPLC.Term.Program :=
   IO.ofExcept (PlutusCore.UPLC.TextEncoding.programFromString s!"(program 1.1.0 {term})")
 
 #eval show IO Unit from do
+  let cases : Array _root_.Equivalence.Dispatch.Case :=
+    #[{ datum := .literal (.I 7), redeemer := .literal (.I 8) }]
+  let model := ["datum: (Data.I 7)", "redeemer: (Data.I 8)"]
+  for language in ["PlutusV2", "PlutusV3"] do
+    let c : Checker.Config := { language, bounded := true, steps := 1000 }
+    let wrap := fun term => if c.isV3 0 then term else s!"(lam d (lam r {term}))"
+    let old ← program (wrap "(lam c (con unit ()))")
+    let reject ← program (wrap "(lam c (error))")
+    let replay := fun new index bindings => Checker.replayDispatch? c old new bindings false none
+      (_root_.Equivalence.Dispatch.partitionHolds cases index)
+    unless replay reject 0 model == some model do
+      throw <| IO.userError s!"{language} lost a matching dispatch witness"
+    for other in [[], model.take 1, model.drop 1] do
+      unless (replay reject 0 other).isNone do
+        throw <| IO.userError s!"{language} accepted a witness outside the selected pair"
+    -- Both transactions regress, but only the default belongs to the catch-all.
+    unless replay reject 1 model == some [] do
+      throw <| IO.userError s!"{language} catch-all credited an earlier partition"
+    let redeemer := if c.isV3 0 then dataFieldTerm "c" [1] else "r"
+    let new ← program (wrap (acceptIf s!"[[(builtin equalsData) {redeemer}] (con data (I 8))]"))
+    unless (replay new 0 model).isNone && replay new 1 [] == some [] do
+      throw <| IO.userError s!"{language} credited a fallback regression to a passing case"
+
+#eval show IO Unit from do
   -- Neither datum nor redeemer has a privileged Data type.
   let fixtures : List (String × Data) := [
     ("I 7", .I 7), ("B #6869", .B "hi"), ("Constr 3 [I 4]", .Constr 3 [.I 4]),
@@ -114,14 +138,23 @@ private def branch (condition yes no : String) : String :=
   let entries := s!"[(builtin unMapData) {dataFieldTerm "c" [0,9]}]"
   let entry := s!"[(force (builtin headList)) {entries}]"
   let redeemer := s!"[(force (force (builtin sndPair))) {entry}]"
-  let p ← program <| acceptIf s!"[[(builtin equalsData) {inlineDatum}] (con data (I 10))]"
-  let q ← program <| acceptIf s!"[[(builtin equalsData) {redeemer}] (con data (I 7))]"
+  let checkDatum := acceptIf s!"[[(builtin equalsData) {inlineDatum}] (con data (I 10))]"
+  let checkRedeemer := acceptIf s!"[[(builtin equalsData) {redeemer}] (con data (I 7))]"
+  let p ← program checkDatum
+  let q ← program checkRedeemer
   let found := _root_.Equivalence.Dispatch.discover {} p q
   unless found.cases.any (·.datum == .literal (.I 10)) &&
       found.cases.any (·.redeemer == .literal (.I 7)) do
     throw <| IO.userError "Lost own-input datum or spending redeemer aliases"
   unless found.cases.all (fun c => c.conditions.all (·.path.root != .context)) do
     throw <| IO.userError "Transaction exploration leaked into dispatch constraints"
+  -- V2 supplies two direct arguments before the context. Aliases still refer
+  -- to those same arguments, even if the script ignores the direct values.
+  let p ← program s!"(lam d (lam r {checkDatum}))"
+  let q ← program s!"(lam d (lam r {checkRedeemer}))"
+  let v2 := _root_.Equivalence.Dispatch.discover {} p q (v3 := false)
+  unless v2.cases == found.cases do
+    throw <| IO.userError "V2 discovery lost spending aliases"
   -- An already selected constructor cannot later take a contradictory branch.
   let r := dataFieldTerm "c" [1]
   let tag := s!"[(force (force (builtin fstPair))) [(builtin unConstrData) {r}]]"
@@ -289,5 +322,17 @@ run_elab do
   unless failed matches .error _ do throwError "Dispatch goal construction error was lost"
   let recovered ← Solver.runQueryTimed env (pure (mkConst ``True)) "next_goal" 5 1 none {} 1 none
   unless recovered matches some .Valid do throwError "Dispatch goal failure affected the next case"
+
+-- Only the witness query samples unconstrained bytes and tags. A miss
+-- must leave the broader dispatch case and its complement available.
+private def numericCase : _root_.Equivalence.Dispatch.Case where
+  datum := .constr none [.integer, .bytes, .literal (.I 42)] true
+  redeemer := .literal (.Constr 1 [])
+
+#guard numericCase.continuing?.map (·.datum) ==
+  some (.constr (some 0) [.integer, .literal (.B ""), .literal (.I 42)] true)
+#guard numericCase.continuing?.map (·.redeemer) == some numericCase.redeemer
+#guard ({ numericCase with datum := .literal (.I 0) }).continuing?.isNone
+#guard ({ numericCase with conditions := [.notTag ⟨.datum, []⟩ 0] }).continuing?.isNone
 
 end Tests.Equivalence.Dispatch

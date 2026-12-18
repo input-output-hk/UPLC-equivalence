@@ -64,6 +64,7 @@ open _root_.Equivalence.Cli (parse)
       throw <| IO.userError s!"Per-script language override lost: {flags}"
   for flags in [["--language-old", "PlutusV1"], ["--language-new", "bad"],
       ["--language-old", "PlutusV2", "--split-dispatch"],
+      ["--mode", "function", "--inputs", "integer", "--split-dispatch"],
       ["--language-old", "PlutusV2", "--mode", "function"]] do
     unless (parse {} (args ++ flags)).toOption.isNone do
       throw <| IO.userError s!"Unsupported language combination accepted: {flags}"

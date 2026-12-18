@@ -28,6 +28,14 @@ def settings : Support.Config := { acceptanceConfig with
       throw <| IO.userError "Model overrode the supplied datum"
   let redeemer := Data.Constr 3 [.I 11, .B "test"]
   let both : ValidContext.Limits := { fixed with redeemer := some redeemer }
+  let probe := fun model => ValidContext.modelContexts both model (continuingOnly := true)
+  let time := "dispatchTime: 123"
+  let amount := "dispatchAmount: 2000000"
+  for partialModel in [[], [time], [amount]] do
+    unless (probe partialModel).isEmpty do
+      throw <| IO.userError "Incomplete continuing model produced a fallback transaction"
+  unless probe [time, amount] == [ValidContext.continuing datum redeemer 123 2000000] do
+    throw <| IO.userError "Continuing replay must try only the reconstructed transaction"
   for outputLimit in [0, 1] do
     let both := { both with maxOutputs := outputLimit }
     let some pinned := ValidContext.validContext both

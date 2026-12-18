@@ -72,7 +72,7 @@ Budgeted checks use the bundled post-Conway cost model (V3: E; V1/V2: D).
   --equivalence                                         Check both directions (validators or --bounded functions)
   --dispatch-timeout SECONDS                            Deadline per case query, including preprocessing (default 10); implies --split-dispatch
   --dispatch-cases N                                    Maximum discovered cases, plus a catch-all (default 16); implies --split-dispatch
-  --split-dispatch                                      Prove datum/redeemer cases plus their catch-all; fall back on incomplete proofs
+  --split-dispatch                                      Split spending or Data function inputs into cases plus a catch-all
   --skip-old-rejected                                   Skip the deferred OLD rejection query; OLD acceptance still needs a witness
   -jN, -j N                                             Race N Z3 workers per query (default 1)
   --seed S                                              Starting seed; workers use S through S+N-1 (default 0)
@@ -651,9 +651,9 @@ def printReport (json : Bool) (r : Json) : IO Unit := do
         else IO.println s!"Dispatch search: {cases.size} cases tried"
       if let .ok winner := dispatch.getObjVal? "winning_case" then
         if winner != Json.null then
-          let datum := (winner.getObjValAs? String "datum").toOption.getD "?"
-          let redeemer := (winner.getObjValAs? String "redeemer").toOption.getD "?"
-          IO.println s!"  Winning case: datum={datum}; redeemer={redeemer}"
+          let fields := ["input", "datum", "redeemer"].filterMap fun name =>
+            (winner.getObjValAs? String name).toOption.map fun value => s!"{name}={value}"
+          IO.println s!"  Winning case: {String.intercalate "; " fields}"
           if let .ok exclusions := winner.getObjValAs? (List String) "exclusions" then
             for condition in exclusions do IO.println s!"    {condition}"
     if let .ok witness := r.getObjVal? "counterexample" then

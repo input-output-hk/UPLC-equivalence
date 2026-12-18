@@ -177,7 +177,7 @@ governance fields to empty or absent. Earlier spending redeemers, the fee,
 minted value, datum map, and transaction ID stay symbolic. Addresses and
 application datum and redeemer payloads are shared across versions.
 `--equivalence` checks both directions over this domain. Dispatch splitting
-is available for V3-to-V3 checks.
+is available when both spending validators use the same language.
 
 In V2-only and mixed-language JSON witnesses, `arguments.old` and
 `arguments.new` record the exact argument lists passed during native replay.
@@ -331,7 +331,7 @@ used for replay. An exported Lean query imports the same converter module.
 | `--wall-timeout SECONDS` | `180` | Deadline for the whole check, including preprocessing and translation. |
 | `-jN`, `-j N` | `1` | Race N Z3 workers on the same query. |
 | `--seed S` | `0` | Starting seed; workers use S through S+N−1. |
-| `--split-dispatch` | Off | Discover datum/redeemer cases and check them separately before full-domain fallback. |
+| `--split-dispatch` | Off | Split same-language spending checks or Data function comparisons into cases and a catch-all. |
 | `--dispatch-cases N` | `16` | Maximum discovered cases, plus a catch-all; enables dispatch splitting. |
 | `--dispatch-timeout SECONDS` | `10` | Deadline per dispatch-case query, including preprocessing; enables dispatch splitting. |
 | `--skip-old-rejected` | Off | Skip the deferred universal OLD-rejection query. After preservation is proved, the checker can still search for the OLD-acceptance witness required for a positive verdict. |
@@ -350,17 +350,45 @@ and can help Z3 search, but do not accelerate preprocessing.
 
 ### Dispatch splitting
 
+For spending validators, use `--split-dispatch` with two V2 scripts or two V3
+scripts. The checker splits on the datum and redeemer and keeps the selected
+ledger validity checks. For functions, use `--mode function --inputs data`.
+Both strict and bounded comparisons support splitting. Integer function inputs
+do not support splitting.
+
+The JSON case fields are `input` for functions and `datum` and `redeemer` for spending.
+
 Discovery recognizes equality-based dispatch on constructor tags, integers, byte
 strings, UTF-8 text and literal Data, including nested constructor/list/map
-patterns. Undetermined fields remain symbolic, and fixed datum/redeemer options
-are respected.
+patterns. The scanner follows projections and decoders to infer field types.
+For spending, it tries a continuing output and a signer early so it can reach arithmetic
+behind transaction checks. It also explores the original abstract transaction.
+Fixed datum and redeemer options apply throughout.
 
-A found difference must replay on the original programs. A proof must cover all
+For bounded, uncosted spending comparisons with a shared context, the
+checker can try one additional search per direction. The two scripts
+can have different program structures.
+The first discovered constructor datum with an integer field is eligible
+when the limits allow one input, one output and one signer. The search
+keeps decoded integer fields, the lower time bound and the output lovelace
+amount symbolic. It tries a matching signer address, zero for unspecified
+constructor tags and empty byte strings for other byte fields. The continuing
+output preserves the datum and tokens, with one lovelace spent on fees.
+The normal dispatch deadline applies to this query. The JSON winning case sets
+`continuing_output` only when the model supplies both time and amount and
+the reconstructed transaction reproduces the regression. A miss leaves the broader
+case and the exhaustive proof partition available.
+
+A found difference must replay on the original programs within the reported
+case. For spending validators, the checker tests the reconstructed datum and
+redeemer against the case even when replay uses a fallback transaction.
+A proof must cover all
 parts of a disjoint partition, including a catch-all for undiscovered values and
 malformed shapes. Discovery limits, timeouts or unsupported cases cannot silently
 remove inputs from the claim. Incomplete proofs fall back to full-domain queries;
-completed directional proofs can be retained. Use `--equivalence` when both
-directions are required. Dispatch outcomes are included in the JSON `dispatch`
+completed directional proofs can be retained. Strict function checks compare
+both outcomes. For bounded comparisons, use `--equivalence` to check both
+directions. Dispatch outcomes are included in the JSON `dispatch`
 object.
 
 ## Reports and exports
@@ -384,6 +412,11 @@ counterexample or acceptance-witness information. Timeouts identify their phase;
 `query_diagnostics` can retain an auxiliary query's timeout even when another
 query or native witness later establishes the final verdict. Read the final
 verdict rather than treating each diagnostic as the overall outcome.
+
+Dispatch progress and `query_diagnostics` distinguish search queries
+(`dispatch_search_0_function_equivalent`) from proof queries
+(`dispatch_proof_0_function_equivalent`). The catch-all uses
+`dispatch_proof_catch_all_` followed by the query name.
 
 Exported Lean files require the matching project dependencies. Each exported
 query uses one solver. Active queries record their conclusive results and use

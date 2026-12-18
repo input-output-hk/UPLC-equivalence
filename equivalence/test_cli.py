@@ -1184,18 +1184,95 @@ class CheckerProcess(unittest.TestCase):
         output_ada = tx[2]["list"][0]["fields"][1]["map"][0]["v"]["map"][0]["v"]
         self.assertEqual(output_ada, {"int": 75000000})
 
-    def dispatch_case(self, old_term, new_term, *flags, solver_timeout=5, wall_timeout=60):
+    def dispatch_case(self, old_term, new_term, *flags, bounded=True, solver_timeout=5, wall_timeout=60):
         with tempfile.TemporaryDirectory() as directory:
             old, new = (Path(directory) / name for name in ["old.uplc", "new.uplc"])
+            bounds = ["--bounded"] if bounded else []
+            limits = [] if "function" in flags else ["--max-inputs", "1", "--max-outputs", "1", "--max-signers", "1"]
             old.write_text("(program 1.1.0 " + old_term + ")")
             new.write_text("(program 1.1.0 " + new_term + ")")
             result = subprocess.run(
-                [str(CLI), str(old), str(new), "--split-dispatch", "--bounded", "--steps", "1000",
-                 "--max-inputs", "1", "--max-outputs", "1", "--max-signers", "1",
+                [str(CLI), str(old), str(new), "--split-dispatch", *bounds, "--steps", "1000", *limits,
                  "--timeout", str(solver_timeout), "--wall-timeout", str(wall_timeout),
                  *flags, "--json"],
                 cwd=ROOT, capture_output=True, text=True, timeout=wall_timeout + 10)
             return result, json.loads(result.stdout)
+
+    def test_dispatch_v2_spending(self):
+        new = "(lam d (lam r " + reject_if("[[(builtin equalsData) r] (con data (I 11))]") + "))"
+        flags = ["--language", "PlutusV2", "--datum", "7"]
+        result, report = self.dispatch_case("(lam d (lam r (lam c (con unit ()))))", new, *flags)
+        self.assertEqual(result.returncode, 1, report)
+        self.assertTrue(report["dispatch"]["winning_case"]["native_probe"])
+        witness = report["counterexample"]
+        self.assertTrue(witness["ledger_validity"]["valid"])
+        self.assertEqual(witness["arguments"]["old"][:2], [{"int": 7}, {"int": 11}])
+        result, report = self.dispatch_case(new, f"[(lam f f) {new}]", *flags, "--equivalence")
+        self.assertEqual(result.returncode, 0, report)
+        self.assertEqual(report["dispatch"]["proof_fallback"], "not needed")
+        self.assertTrue(report["dispatch"]["cases"][-1]["catch_all"])
+        self.assertIn("dispatch_search_0_no_acceptance_regression", result.stderr)
+        self.assertIn("dispatch_proof_0_acceptance_preserved", result.stderr)
+
+    def test_dispatch_function_data(self):
+        flags = ["--mode", "function", "--inputs", "data"]
+        old = reject_if("[[(builtin equalsData) c] (con data (I 7))]")
+        new = "(lam c (con unit ()))"
+        for bounded, extra in [(False, []), (True, ["--equivalence"])]:
+            result, report = self.dispatch_case(old, new, *flags, *extra, bounded=bounded)
+            self.assertEqual(result.returncode, 1, report)
+            winner = report["dispatch"]["winning_case"]
+            self.assertIn("input", winner)
+            self.assertNotIn("redeemer", winner)
+            self.assertEqual(report["counterexample"]["input"], {"int": 7})
+        for bounded, other in [(True, new), (False, f"[(lam f f) {old}]")]:
+            result, report = self.dispatch_case(old, other, *flags, bounded=bounded)
+            self.assertEqual(result.returncode, 0, report)
+            dispatch = report["dispatch"]
+            self.assertTrue(dispatch["cases"][-1]["catch_all"])
+            self.assertEqual(dispatch["proof_fallback"], "not needed")
+
+    def test_dispatch_function_diagnostics_keep_search_and_proof(self):
+        # Both phases ask Z3 to prove that an integer square is nonnegative.
+        # Two workers make successful queries appear in the diagnostics too.
+        old = "(lam c [(lam n (con bool True)) [(builtin unIData) c]])"
+        square = "[[(builtin multiplyInteger) n] n]"
+        test = f"[[(builtin lessThanEqualsInteger) (con integer 0)] {square}]"
+        new = f"(lam c [(lam n {test}) [(builtin unIData) c]])"
+        result, report = self.dispatch_case(
+            old, new, "--mode", "function", "--inputs", "data", "-j2", bounded=False)
+        self.assertEqual((result.returncode, report["verdict"]), (0, "equivalent"), report)
+        for case in ["search_0", "proof_0", "proof_catch_all"]:
+            name = f"dispatch_{case}_function_equivalent"
+            self.assertIn(name, result.stderr)
+            self.assertEqual(report["query_diagnostics"][name]["status"], "valid")
+
+    def test_dispatch_function_replay_stays_in_case(self):
+        # Both agree at I 7. A fallback to zero would falsely credit that case.
+        old = "(lam c (con integer 1))"
+        new = ("(lam c [[[(force (builtin ifThenElse)) [[(builtin equalsData) c] (con data (I 7))]] "
+               "(con integer 1)] (con integer 2)])")
+        result, report = self.dispatch_case(old, new, "--mode", "function", "--inputs", "data")
+        self.assertEqual(result.returncode, 1, report)
+        dispatch = report["dispatch"]
+        cases = dispatch.get("search_cases", dispatch["cases"])
+        literal = next(case for case in cases if case["input"] == "(I 7)")
+        self.assertNotIn("native_falsified", literal["queries"].values())
+        self.assertIn("input ≠ (I 7)", dispatch["winning_case"]["exclusions"])
+        self.assertEqual(report["counterexample"]["input"], {"int": 0})
+
+    def test_dispatch_symbolic_data_field(self):
+        def script(arm):
+            n = f"[(builtin unIData) {data_at([0])}]"
+            test = f"[[(builtin lessThanInteger) (con integer 10)] {n}]"
+            return (f"(lam c [[[(force (builtin ifThenElse)) {test}] "
+                    f"(con integer {arm})] (con integer 1)])")
+
+        result, report = self.dispatch_case(script(2), script(3), "--mode", "function", "--inputs", "data")
+        self.assertEqual(result.returncode, 1, report)
+        self.assertFalse(report["dispatch"].get("exhaustive", False))
+        self.assertTrue(report["dispatch"]["winning_case"]["replayed"])
+        self.assertGreater(report["counterexample"]["input"]["fields"][0]["int"], 10)
 
     def test_dispatch_case_deadline_reaps_solver_and_recovers(self):
         for jobs, mode, seeded in [(1, 'block', 'real'), (1, 'block-model', 'block-model'),
@@ -1392,6 +1469,55 @@ class CheckerProcess(unittest.TestCase):
         self.assertEqual(witness["input"]["fields"][1], {"bytes": "676f"})
         self.assertEqual(witness["input"]["fields"][2]["fields"][1]["fields"][0],
                          {"map": [{"k": {"int": 1}, "v": {"int": 2}}]})
+
+    def test_dispatch_continuing_output_miss_keeps_other_transactions(self):
+        # Both validators decode an integer datum field. Only a transaction
+        # without signers can distinguish them, outside the continuing probe.
+        value = f"[(builtin unIData) {data_at([2, 1, 0, 0])}]"
+        signers = f"[(builtin unListData) {data_at([0, 8])}]"
+        positive = "[[(builtin lessThanInteger) (con integer 0)] n]"
+        empty = f"[(force (builtin nullList)) {signers}]"
+        condition = f"[[[(force (builtin ifThenElse)) {positive}] {empty}] (con bool False)]"
+        new_arm = f"(force [[[(force (builtin ifThenElse)) {condition}] (delay (error))] (delay (con unit ()))])"
+        old = f"(lam c [(lam n (con unit ())) {value}])"
+        # Different root nodes must still allow the continuing-output probe.
+        new = f"[(lam f f) (lam c [(lam n {new_arm}) {value}])]"
+        result, report = self.dispatch_case(old, new, "--dispatch-cases", "1",
+                                            "--dispatch-timeout", "30", solver_timeout=30)
+        self.assertEqual((result.returncode, report["verdict"]), (1, "bounded_regression"), report)
+        winner = report["dispatch"]["winning_case"]
+        self.assertEqual(winner["queries"]["no_acceptance_regression_continuing"], "valid")
+        self.assertNotIn("continuing_output", winner)
+        witness = report["counterexample"]
+        self.assertTrue(witness["replayed"])
+        self.assertEqual(witness["input"]["fields"][0]["fields"][8], {"list": []})
+
+    def test_dispatch_infers_vesting_schedule_and_replays(self):
+        examples = ROOT / "equivalence/examples/linear_vesting"
+        scripts = [examples / f"Aiken_1.1.19_SjoerdVisscher_{variant}.cbor_hex"
+                   for variant in ("ceiling", "floor")]
+        result = subprocess.run(
+            [str(CLI), *map(str, scripts), "--bounded", "--steps", "5000",
+             "--split-dispatch", "--dispatch-timeout", "30", "--timeout", "30",
+             "--wall-timeout", "90", "--json"],
+            cwd=ROOT, capture_output=True, text=True, timeout=100)
+        report = json.loads(result.stdout)
+        self.assertEqual((result.returncode, report["verdict"]), (1, "bounded_regression"), report)
+        self.assertNotIn("fixed_datum", report)
+        self.assertNotIn("fixed_redeemer", report)
+        winner = report["dispatch"]["winning_case"]
+        self.assertTrue(winner["continuing_output"])
+        self.assertEqual(winner["datum"].count("I ?integer"), 5)
+        witness = report["counterexample"]
+        self.assertTrue(witness["replayed"])
+        self.assertTrue(witness["ledger_validity"]["valid"])
+        self.assertTrue(witness["old"]["accepts"])
+        self.assertFalse(witness["new"]["accepts"])
+        context = witness["input"]["fields"]
+        self.assertEqual(context[1], {"constructor": 0, "fields": []})
+        schedule = context[2]["fields"][1]["fields"][0]["fields"]
+        _, start, end, _, count = [field["int"] for field in schedule[2:]]
+        self.assertTrue(start >= end or count <= 0)
 
     def test_dispatch_discovers_escrow_without_fixed_arguments(self):
         examples = ROOT / "equivalence/examples/two_party_escrow_old"

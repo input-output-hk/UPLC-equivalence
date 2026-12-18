@@ -129,8 +129,9 @@ for bytes. Bare integers are shorthand, so `--redeemer 1` means `--redeemer 'I 1
 
 For slow solver searches, `-j4` races four Z3 workers with different seeds.
 `--seed 42 -j4` uses 42 through 45. The extra workers use more CPU and memory
-during solver searches. `--split-dispatch` can discover datum and redeemer cases
-and check them separately, with full-domain fallback when needed.
+during solver searches. `--split-dispatch` discovers cases for spending validators
+of the same language or functions taking one Data argument. It checks
+the cases and their catch-all separately, with full-domain fallback when needed.
 
 The CLI reference covers supported encodings, Data syntax, dispatch settings, and
 comparison semantics. [CLI reference](equivalence/README.md)

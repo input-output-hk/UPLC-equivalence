@@ -7,8 +7,9 @@ package UplcEquivalence where
 
 require PlutusCore from git
   "https://github.com/input-output-hk/PlutusCoreBlaster" @ "eee39e4f5eb927dd00b6c17096a0bf13bfd60017"
+-- Ceiling division normalization: https://github.com/input-output-hk/Lean-blaster/pull/532
 require Blaster from git
-  "https://github.com/input-output-hk/Lean-blaster" @ "7200220514ac2202a970bd77a3f9bd83d0101fdf"
+  "https://github.com/input-output-hk/Lean-blaster" @ "33bddef57169f6e2181fa70d47398d464e150264"
 -- This revision includes the withdrawal rules from CardanoLedgerApiBlaster PR #30.
 require CardanoLedgerApi from git
   "https://github.com/input-output-hk/CardanoLedgerApiBlaster" @ "4a80c024bf4b5bbf36cea4b5491b663874e960b9"

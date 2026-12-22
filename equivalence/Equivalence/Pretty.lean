@@ -203,7 +203,7 @@ private def resultText (value : Json) : String := Id.run do
     if let .ok n := value.getObjValAs? Nat key then text := text ++ s!"; {label}: {groupedNat n}"
   return text
 
-/-- Function inputs stay Data/integers; only validator inputs are interpreted as contexts. -/
+/-- Only validator inputs are interpreted as contexts. -/
 def counterexample (validator : Bool) (witness : Json) : String := Id.run do
   let mut lines := ["Counterexample:"]
   if let .ok direction := witness.getObjValAs? String "direction" then

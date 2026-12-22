@@ -1,5 +1,5 @@
 import Equivalence.Queries
-import PlutusCore.Smt.Model
+import Equivalence.FunctionInput
 import Equivalence.ValidContextModel
 import Equivalence.Solver
 import Equivalence.Dispatch.Discover
@@ -119,12 +119,11 @@ def Config.validate (c : Config) : Except String Unit := do
     unless c.spending do throw s!"--purpose {c.purpose} requires validator mode"
     if c.mixedLanguages then throw "function comparison requires matching languages"
     if c.maxEarlierSpendingRedeemers != 0 then throw "earlier spending redeemer limit is a validator option"
-    if c.splitDispatch && c.inputs == "integer" then
+    if c.splitDispatch && c.inputs != "data" then
       throw "--split-dispatch requires --inputs data in function mode"
     if c.datum.isSome then throw "--datum is a validator option"
     if c.redeemer.isSome then throw "--redeemer is a validator option"
-    unless ["integer", "data"].contains c.inputs do
-      throw "function mode supports --inputs integer or data"
+    let _ ← FunctionInput.parse c.inputs
     if c.equivalence && !c.bounded then
       throw "function --equivalence requires --bounded; strict function mode already compares both outcomes"
     if c.skipOldRejected then
@@ -246,14 +245,9 @@ def Query.description (query : Query) : String :=
 /-- The selected domain determines the declaration for each query. -/
 private def queryPlan (c : Config) : Array (QueryId × Name) :=
   if c.mode == "function" then
-    let declaration := if c.bounded && !c.equivalence then
-        if c.inputs == "data" then ``Queries.dataBoundedFunctionPreserved
-        else ``Queries.integerBoundedFunctionPreserved
-      else if c.bounded then
-        if c.inputs == "data" then ``Queries.dataBoundedFunctionEquivalent
-        else ``Queries.integerBoundedFunctionEquivalent
-      else if c.inputs == "data" then ``Queries.dataFunctionEquivalent
-      else ``Queries.integerFunctionEquivalent
+    let declaration := if c.bounded && !c.equivalence then ``Queries.boundedFunctionPreserved
+      else if c.bounded then ``Queries.boundedFunctionEquivalent
+      else ``Queries.functionEquivalent
     #[(functionQueryId c, declaration)]
   else
     let (noRegression, preserved) := if c.minting then
@@ -321,7 +315,10 @@ private def baseInputDomain (c : Config) : String :=
     (c.datum.map (fun datum => s!"; restricted to spending datum {datum}")).getD "" ++
     (c.redeemer.map (fun redeemer => s!"; restricted to spending redeemer {redeemer}")).getD ""
   else if c.inputs == "integer" then "all integers, encoded as raw UPLC integer constants"
-  else "all Plutus Data values as a single function argument"
+  else if c.inputs == "data" then "all Plutus Data values as a single function argument"
+  else s!"independent UPLC arguments in order ({c.inputs})" ++
+    (if (c.inputs.splitOn ",").contains "string" then
+      "; SMT string alphabet U+0000 through U+2FFFF" else "")
 
 def inputDomain (c : Config) : String :=
   baseInputDomain c ++ (c.newContext.map fun conversion =>
@@ -381,8 +378,10 @@ def queryPredicate (c : Config) (query : Query) (programs : Array Expr) : MetaM 
   let sides := if c.versionedArguments then query.sides else #[0]
   let limits := #[mkRawNatLit cpu, mkRawNatLit memory] ++ sides.map (toExpr ∘ c.isV3)
   if c.mode == "function" then
-    return mkAppN (mkConst query.declaration) (query.sides.map (programs[·]!) ++
-      limits ++ #[toExpr c.budget.isSome, mkRawNatLit c.steps])
+    let .ok kinds := FunctionInput.parse c.inputs | throwError "Invalid function signature"
+    return ← FunctionInput.quantify kinds fun args =>
+      mkAppN (mkConst query.declaration) (#[args] ++ query.sides.map (programs[·]!) ++
+        limits ++ #[toExpr c.budget.isSome, mkRawNatLit c.steps])
   Meta.withLocalDeclD `args (mkApp (mkConst ``List [.zero])
       (mkConst ``PlutusCore.UPLC.Term.Term)) fun args => do
     let body ← if let some conversion := c.newContext then
@@ -506,8 +505,8 @@ private def replayWitnessChecked (c : Config) (oldProgram newProgram : PlutusCor
     if checksLedger c && !validLedgerContext c context then return none
     else replay (Queries.contextArgs context) (PlutusCore.Data.toDetailedJson context)
   -- Optimization can reduce a universally false query to False without asking
-  -- Z3 for a model. Only unrestricted function replay may try an extra zero
-  -- input. Dispatch must reproduce the difference within the reported case.
+  -- Z3 for a model. Default arguments can still witness a difference.
+  -- Dispatch must reproduce it within the reported case.
   if checksLedger c then
     -- Generate default transactions only if the model failed to replay.
     let models := if continuingOnly || model.isEmpty then [model] else [model, []]
@@ -517,19 +516,19 @@ private def replayWitnessChecked (c : Config) (oldProgram newProgram : PlutusCor
           let some frame := Context.unpackSpendingContext context | continue
           unless allowed frame.datum frame.redeemer do continue
         if let some witness ← replayContext context then return (witness, bindings)
-  else if c.inputs == "data" then
-    let decode := fun binding => (PlutusCore.Smt.Model.dataBinding binding).map Prod.snd
-    let candidates := match scope with
-      | none => model.filterMap decode ++ [PlutusCore.Data.Data.I 0]
-      | some allowed => ((model.findSome? decode).filter (fun x => allowed x (.I 0))).toList
-    for context in candidates do
-      if let some witness ← replayContext context then return (witness, model)
   else
-    let candidates := model.filterMap modelInteger ++ [0]
-    for n in candidates do
-      if let some witness ← replay (Queries.args n) (toJson n) then
-        return (witness, model)
-  let kind := if c.inputs == "integer" then "an integer" else "a Data"
+    let kinds ← FunctionInput.parse c.inputs
+    let candidates := match scope with
+      | none => FunctionInput.candidates kinds model
+      | some allowed =>
+        -- Dispatch only supports a single Data argument. Never add defaults.
+        let decode := fun binding => (PlutusCore.Smt.Model.dataBinding binding).map Prod.snd
+        ((model.findSome? decode).filter (fun x => allowed x (.I 0))).toList.map
+          (fun x => [PlutusCore.UPLC.Term.Const.Data x])
+    for values in candidates do
+      let (args, input) := FunctionInput.arguments values
+      if let some witness ← replay args input then return (witness, model)
+  let kind := if checksLedger c then "a Data" else s!"a function ({c.inputs})"
   return (Json.mkObj [("replayed", toJson false), ("model", toJson (model.map String.trim)),
     ("reason", toJson s!"Could not extract and replay {kind} witness from Blaster's model.")], model)
 
@@ -1223,7 +1222,7 @@ def check (c : Config) (oldProgram newProgram : PlutusCore.UPLC.Term.Program)
   progress "Starting: preparing symbolic checker"
   observer.reportPhase "preprocessing"
   initSearchPath toolchainRoot (moduleSearchPath.map FilePath.mk)
-  let imports : Array Import := #[`Equivalence.Queries, `Equivalence.ValidContext,
+  let imports : Array Import := #[`Equivalence.FunctionInput, `Equivalence.Queries, `Equivalence.ValidContext,
     `Equivalence.Dispatch.Partition, `Blaster]
   let imports := if let some conversion := c.newContext then
     imports.push { module := conversion.module, importAll := true, isMeta := true }

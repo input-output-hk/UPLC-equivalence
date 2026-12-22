@@ -1,4 +1,5 @@
 import Equivalence.Portfolio
+import Equivalence.FunctionInput
 
 /-!
 Runs Blaster preprocessing, SMT translation and Z3 solving as separate phases.
@@ -43,6 +44,57 @@ private def unknownReason (reply : String) : String :=
     (reply.drop marker.length).take (reply.length - marker.length - 2)
   else reply
 
+open Blaster.Smt in
+/-- Give the explicit Lean input guard its SMT interpretation. The Kleene
+    star includes the empty string. Ordinary String arguments are unrestricted. -/
+private def registerByteStringGuard : Blaster.Optimize.TranslateEnvT Unit := do
+  -- Blaster keys function translations by the shared expression's identity.
+  let some f := (← get).optEnv.hashConsCache.get? (mkConst ``FunctionInput.isByteString) | return
+  let symbol := funNameToSmtSymbol ``FunctionInput.isByteString
+  let x := mkReservedSymbol "@s"
+  let .ok lo := strLitSmt "\x00" | throwError "Invalid byte range"
+  let .ok hi := strLitSmt "\xff" | throwError "Invalid byte range"
+  let range := mkSimpleSmtAppN (mkReservedSymbol "re.range") #[lo, hi]
+  let bytes := mkSimpleSmtAppN (mkReservedSymbol "re.*") #[range]
+  defineFun symbol #[(x, stringSort)] boolSort
+    (mkSimpleSmtAppN (mkReservedSymbol "str.in_re") #[smtSimpleVarId x, bytes])
+  discard <| updateFunInstCache f.expr symbol
+
+open Blaster.Smt Blaster.Optimize in
+/-- Share the translation between the CLI and exported Lean queries. The CLI
+    collects commands for the portfolio. Exports use Blaster's own process. -/
+private def prepareQuery (proposition : Expr) (query : String) (observer : Observer) :
+    TranslateEnvT Result := do
+  let opts := (← get).optEnv.options.solverOptions
+  observer.reportPhase "preprocessing" (some query)
+  modify fun env => { env with optEnv.options.solverOptions.onlyOptimize := true }
+  let (result, optimized) ← Translate.main proposition (logUndetermined := false)
+  unless result matches .Undetermined do return result
+  modify fun env => { env with optEnv.options.solverOptions := opts }
+  observer.reportPhase "translation" (some query)
+  setBlasterProcess
+  registerByteStringGuard
+  assertTerm (notSmt (← translateExpr optimized))
+  return .Undetermined
+
+open Blaster.Syntax in
+syntax (name := solveBytes) "#blaster_bytes" (solveOption)* solveTerm : command
+
+open Blaster.Syntax Blaster.Optimize Blaster.Smt Lean.Elab Command Term in
+@[command_elab solveBytes]
+def solveBytesCommand : CommandElab := commandInvoker fun opts stx => do
+  if opts.onlyOptimize then return ← Blaster.Smt.command opts stx
+  let goal ← elabTermAndSynthesize stx none
+  let env := { (default : TranslateEnv) with optEnv.options.solverOptions := opts }
+  let action : TranslateEnvT Unit := do
+    try
+      unless (← prepareQuery goal "" {}) matches .Undetermined do return
+      Blaster.logSmtQuery
+      logResult (← checkSat)
+    finally
+      discard exitSmt
+  discard <| action.run env
+
 /-- Run Blaster's optimizer and SMT translation separately so phase reporting
     does not depend on parsing Blaster's verbose diagnostic text. -/
 def runQuery (proposition : Expr) (query : String) (timeout : Nat) (generateCex : Bool)
@@ -52,25 +104,15 @@ def runQuery (proposition : Expr) (query : String) (timeout : Nat) (generateCex 
   let env := { (default : Blaster.Optimize.TranslateEnv) with
     optEnv.options.solverOptions.timeout := some timeout
     optEnv.options.solverOptions.randomSeed := if jobs == 1 then seed else none
-    optEnv.options.solverOptions.onlyOptimize := true
+    optEnv.options.solverOptions.onlySmtLib := true
+    optEnv.options.solverOptions.dumpSmtLib := true
     optEnv.options.solverOptions.reconstructProofs := false
     optEnv.options.solverOptions.generateCex := generateCex }
   let action : Blaster.Optimize.TranslateEnvT Blaster.Smt.Result := do
-    observer.reportPhase "preprocessing" (some query)
-    -- Reuse Blaster's proposition validation, axiom handling and optimization.
-    let (optimizedResult, optimized) ← Blaster.Smt.Translate.main proposition (logUndetermined := false)
+    let optimizedResult ← prepareQuery proposition query observer
     if !(optimizedResult matches .Undetermined) then
       observer.reportPhase "validation" (some query)
       return optimizedResult
-    -- Collect commands first so the solver deadline covers all pipe I/O.
-    modify fun env => { env with
-      optEnv.options.solverOptions.onlyOptimize := false
-      optEnv.options.solverOptions.onlySmtLib := true
-      optEnv.options.solverOptions.dumpSmtLib := true }
-    observer.reportPhase "translation" (some query)
-    Blaster.Smt.setBlasterProcess
-    let term ← Blaster.Smt.translateExpr optimized
-    Blaster.Smt.assertTerm (Blaster.Smt.notSmt term)
     observer.reportPhase "z3" (some query)
     let outcome ← Portfolio.solve (← get) jobs timeout seed
     let result := outcome.result

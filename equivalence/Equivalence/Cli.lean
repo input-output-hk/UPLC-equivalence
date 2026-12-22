@@ -43,59 +43,94 @@ def progress (message : String) : IO Unit := do
 
 def usage : String := "Usage: lake exe uplc_equiv OLD NEW [options]
 
-Validator mode checks that NEW accepts every input accepted by OLD within the supplied limits.
-Function mode compares returned constants and success/error outcomes, ignoring execution costs.
-  --mode validator|function                             Default validator; function defaults to integer inputs, no budget
-  --purpose spend|mint|withdraw                         Validator purpose for OLD and NEW (default spend)
-  --map-context-new MODULE DEFINITION                  Convert NEW's shared script context with a Lean definition
-  --steps N                                             Execution step limit; analysis guard unless --bounded (default 100000)
-  --bounded                                             Compare observations within step/budget limits; OLD results/acceptance preserved
-Budgeted checks use the bundled post-Conway cost model (V3: E; V1/V2: D).
-  --inputs valid-context                                Structured validator contexts with ledger-constrained queries and checked replays
-  --max-inputs N                                        Include 0..N transaction inputs (validator only; default 2)
-  --max-outputs N                                       Include 0..N transaction outputs (validator only; default 2)
-  --max-signers N                                       Include 0..N signer keys (validator only; default 2)
-  --max-earlier-spending-redeemers N                     Include 0..N spending redeemers before the current entry (validator only; default 0)
-  --redeemer DATA                                       Fix the redeemer (textual Plutus Data)
-  --datum DATA                                          Fix the spending datum (textual Plutus Data); other context fields remain symbolic
-  DATA shorthand: a bare integer n becomes I n. For bytes, use B #HEX.
-  --inputs integer|data                                  Function input domain (default integer)
-  --format FORMAT                                       textual, flat, flat_hex, single_cbor_hex (default), double_cbor_hex, blueprint
-                                                        Auto: .uplc is textual; .json (including plutus.json) is blueprint
-  --format-old FORMAT                                  Override the OLD script format
-  --format-new FORMAT                                 Override the NEW script format
-  --validator-old ID_OR_TITLE                          Select a validator in the OLD blueprint
-  --validator-new ID_OR_TITLE                         Select a validator in the NEW blueprint
-  --language VERSION                                    Set both languages (default PlutusV3); function mode also supports PlutusV1/PlutusV2
-  --language-old VERSION, --language-new VERSION         Override either side for PlutusV2/PlutusV3 validator comparisons
-  --budget CPU MEMORY                                   Shared execution-unit limits (required for strict validators; optional with --bounded or function mode)
-  --equivalence                                         Check both directions (validators or --bounded functions)
-  --dispatch-timeout SECONDS                            Deadline per case query, including preprocessing (default 10); implies --split-dispatch
-  --dispatch-cases N                                    Maximum discovered cases, plus a catch-all (default 16); implies --split-dispatch
-  --split-dispatch                                      Split spending or Data function inputs into cases plus a catch-all
-  --skip-old-rejected                                   Skip the deferred OLD rejection query; OLD acceptance still needs a witness
-  -jN, -j N                                             Race N Z3 workers per query (default 1)
-  --seed S                                              Starting seed; workers use S through S+N-1 (default 0)
-  --timeout SECONDS                                     Shared Z3 deadline per query (default 20)
-  --wall-timeout SECONDS                                Limit the complete check, including preprocessing (default 180)
-  --emit-lean FILE                                      Save the checked Lean queries for inspection
-  --emit-assurance DIR                                  Write assurance.json and comparison.json to a new directory (NEW must be a blueprint)
-                                                        Incompatible with --map-context-new
-  --json                                                Emit a JSON report
-  -h, --help                                            Show this help
+  --mode validator|function          Choose the comparison (default validator)
+  -h, --help                         Show this help
 
-Strict functions can also agree by reaching identical execution states with equal remaining budgets. Bounded functions observe absent constants as none.
-Bounded validators count step exhaustion as nonacceptance and still require an OLD-accepting witness.
-Exit codes: 0 preserved/equivalent/bounded_preserved/bounded_equivalent (validator: OLD acceptance witnessed),
-1 regression/inequivalent/bounded_regression/bounded_inequivalent,
-2 inconclusive, 3 tool/usage error, 4 vacuous validator preservation/equivalence (including bounded).
-Validator budget exhaustion is rejection; strict function budget exhaustion is inconclusive.
-Analysis exhaustion alone proves no agreement. With --bounded the step limit defines the comparison scope.
-Validator V3 acceptance requires a unit result; V1/V2 accept any successful result.
-Budgets are per-script allocations; cost coefficients are bundled, not network parameters.
-Counterexamples include the input and both outcomes, replayed with the same limits.
-Progress is printed live on stderr; the final text or JSON report is printed on stdout.
-Verification uses Blaster's SMT results without reconstructed Lean proof terms.\n"
+Validator mode
+  Check that NEW accepts every transaction OLD accepts. Supply --budget
+  or use --bounded. PlutusV3 requires a unit result. PlutusV2 accepts any
+  successful result. Exhausting the budget or bounded steps means rejection.
+
+  --purpose spend|mint|withdraw      Script purpose (default spend)
+  --inputs valid-context             Ledger-checked contexts (default)
+  --map-context-new MODULE DEFINITION
+                                     Convert NEW's context using Lean
+  --max-inputs N                     Up to N transaction inputs (default 2)
+  --max-outputs N                    Up to N outputs (default 2)
+  --max-signers N                    Up to N signers (default 2)
+  --max-earlier-spending-redeemers N
+                                     Up to N prior redeemers (spend, default 0)
+  --datum DATA                       Fix the spending datum (spend only)
+  --redeemer DATA                    Fix the redeemer for the selected purpose
+  --skip-old-rejected                Skip the deferred OLD rejection query
+
+  DATA uses textual Plutus Data. Use n for I n and B #HEX for bytes.
+  A nonvacuous success still requires a transaction accepted by OLD.
+
+Function mode
+  Compare returned constants and success/error outcomes without a budget by
+  default. Strict checks can also prove agreement from identical execution
+  states with equal remaining resources. In strict mode, exhausting the
+  budget is inconclusive.
+  With --bounded, NEW must preserve each constant OLD returns within the limits.
+
+  --inputs TYPE[,TYPE...]            Argument types in order (default integer)
+
+  Choose from integer, natural, bool, bytestring, string and data.
+  For example, use --inputs natural,bool,data for three arguments.
+
+Shared comparison options
+  --steps N                          Analysis step limit (default 100000)
+  --bounded                          Make the step limit part of the comparison
+  --budget CPU MEMORY                Set CPU and memory limits per script
+  --equivalence                      Check both directions for validators and
+                                     bounded functions (automatic in strict
+                                     function mode)
+  --language VERSION                 Set both languages (default PlutusV3)
+  --language-old VERSION             Override OLD's language
+  --language-new VERSION             Override NEW's language
+
+  Validators support PlutusV2 and PlutusV3. Functions also support PlutusV1
+  and require matching languages. Budgeted checks use the bundled post-Conway
+  cost model (V3 variant E, V1/V2 variant D).
+
+Script files
+  --format FORMAT                    Set both file formats
+  --format-old FORMAT                Override OLD's format
+  --format-new FORMAT                Override NEW's format
+  --validator-old ID_OR_TITLE        Select OLD's blueprint entry
+  --validator-new ID_OR_TITLE        Select NEW's blueprint entry
+
+  Files ending in .uplc use textual, .json uses blueprint, and other files
+  use single_cbor_hex. You can also specify flat, flat_hex or double_cbor_hex.
+
+Dispatch and solver
+  --split-dispatch                   Split cases and include a catch-all for
+                                     same-language spending validators or
+                                     functions with one data argument
+  --dispatch-cases N                 Split up to N cases (default 16)
+                                     plus the catch-all
+  --dispatch-timeout SECONDS         Enable splitting with a per-query deadline
+                                     including preprocessing (default 10)
+  -jN, -j N                          Race N Z3 workers per query (default 1)
+  --seed S                           Use seeds S through S+N-1 (default 0)
+  --timeout SECONDS                  Z3 deadline per query (default 20)
+  --wall-timeout SECONDS             Total time limit (default 180)
+
+Reports and exports
+  --json                             Print JSON instead of text on stdout
+  --emit-lean FILE                   Save Lean queries for inspection
+  --emit-assurance DIR               Write assurance.json and comparison.json
+                                     to a new directory. Requires a blueprint
+                                     for NEW. Cannot use --map-context-new.
+
+  Progress goes to stderr. Counterexamples include the replayed input and both
+  outcomes. SMT results use Blaster without reconstructed Lean proof terms.
+
+Exit codes
+  0  Preserved or equivalent          1  Regression or inequivalence
+  2  Inconclusive                     3  Tool or usage error
+  4  Vacuous validator result (OLD rejects every transaction in scope)\n"
 
 def formats : List String := ["textual", "flat", "flat_hex", "single_cbor_hex", "double_cbor_hex", "blueprint"]
 
@@ -337,6 +372,10 @@ private def freshExportNamespace (env : Environment) : Name := Id.run do
     name := .mkSimple s!"{exportNamespace}{suffix}"
   return name
 
+private def exportSolver (c : Config) : String × String :=
+  if (c.inputs.splitOn ",").contains "bytestring" then ("Equivalence.Solver", "#blaster_bytes")
+  else ("Blaster", "#blaster")
+
 private def sourceHeader (c : Config) (oldInput newInput : AssuranceExport.Input) :
     IO (Name → String) := do
   let scriptDecl (language : String) (input : AssuranceExport.Input) : IO (Name → String) := do
@@ -352,11 +391,12 @@ private def sourceHeader (c : Config) (oldInput newInput : AssuranceExport.Input
     return fun name => s!"#import_uplc {name} {language} {input.format} {toJson path.toString |>.compress}\n"
   let old ← scriptDecl (c.toConfig.languageFor 0) oldInput
   let new ← scriptDecl (c.toConfig.languageFor 1) newInput
+  let (solver, _) := exportSolver c
   let converter := (c.newContext.map fun conversion =>
     let moduleName := Name.toStringWithSep "." true conversion.module (fun _ => true)
     s!"import {moduleName}\n").getD ""
   return fun namespaceName =>
-    "import Equivalence.Queries\nimport Equivalence.ValidContext\nimport Blaster\n" ++
+    "import Equivalence.Queries\nimport Equivalence.ValidContext\nimport " ++ solver ++ "\n" ++
     converter ++ "open Equivalence.Queries\n" ++ old (namespaceName ++ `old) ++ new (namespaceName ++ `new)
 
 /-- Replace the directory entry so a hard link cannot redirect the write into an input script. -/
@@ -376,14 +416,14 @@ private def writeLeanExport (path : FilePath) (source : String) : IO Unit := do
     throw error
 
 /-- An identity check needs neither recursive evaluation nor an SMT solver.
-    Export a kernel-checkable proof of the same function query. -/
+    Export a kernel-checkable proof for every argument list. -/
 private def emitIdenticalSource (c : Config) (header : Name → String) : IO Unit := do
   let some file := c.emitLean | return
   let some query := (queries c)[0]?
     | throw <| IO.userError "No function query to export"
   let (cpu, memory) := c.budget.getD (0, 0)
   writeLeanExport file (header exportNamespace ++
-    s!"\n-- Identical decoded programs establish equivalence without evaluating them.\nexample : {query.declaration} {exportNamespace}.old.script {exportNamespace}.new.script {cpu} {memory} {c.toConfig.isV3 0} {c.budget.isSome} {c.steps} := by\n  intro input\n  exact Or.inl rfl\n")
+    s!"\n-- Identical decoded programs establish equivalence without evaluating them.\nexample : ∀ args, {query.declaration} args {exportNamespace}.old.script {exportNamespace}.new.script {cpu} {memory} {c.toConfig.isV3 0} {c.budget.isSome} {c.steps} := by\n  intro args\n  exact Or.inl rfl\n")
 
 private def emitSource (env : Environment) (c : Config) (header : Name → String)
     (checkedResults : Array (Option Blaster.Smt.Result) := #[])
@@ -440,7 +480,8 @@ private def emitSource (env : Environment) (c : Config) (header : Name → Strin
         (entry.getObjValAs? Nat "winner_seed").toOption).getD c.solverSeed
       else c.solverSeed
     let seed := seed.map (fun seed => s!" (random-seed: {seed})") |>.getD ""
-    let command := s!"#blaster (timeout: {c.timeout}){seed}{expected} (reconstruct-proofs: 0) (gen-cex: {if query.wantsCounterexample then 1 else 0}) [{proposition}]"
+    let (_, solverCommand) := exportSolver c
+    let command := s!"{solverCommand} (timeout: {c.timeout}){seed}{expected} (reconstruct-proofs: 0) (gen-cex: {if query.wantsCounterexample then 1 else 0}) [{proposition}]"
     if expected.isEmpty then
       let note := if exploratory then "Exploratory query. Uncomment to run."
         else "Inconclusive result. Uncomment to retry."

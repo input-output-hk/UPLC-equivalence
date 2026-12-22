@@ -86,10 +86,12 @@ exhaustion counts as rejection, so changes in execution costs can affect
 acceptance under a budget. Bounded, uncosted checks omit that budget comparison.
 
 **Function mode** compares returned constants and success/error outcomes, using
-one integer input and uncosted execution by default.
+one integer input and uncosted execution by default. For a function with
+multiple arguments, list their types in application order.
 
 ```sh
 lake exe uplc_equiv old.uplc new.uplc --mode function
+lake exe uplc_equiv old.uplc new.uplc --mode function --inputs natural,bool,data
 ```
 
 The CLI recognizes textual `.uplc` files and CIP-57 JSON blueprints such as

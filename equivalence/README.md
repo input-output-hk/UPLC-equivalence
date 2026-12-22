@@ -101,8 +101,35 @@ lake exe uplc_equiv old/plutus.json new/plutus.json \
   --bounded --equivalence --max-inputs 1 --max-outputs 1
 ```
 
-Function domains are `integer` (one raw UPLC integer) and `data` (one unrestricted
-Plutus Data argument). For V2 spending scripts, use
+In function mode, pass a comma-separated list of types in application order.
+The default is one `integer`. Both programs receive the same arguments. Each
+position varies independently, even when two positions have the same type.
+
+```sh
+lake exe uplc_equiv old.uplc new.uplc --mode function --inputs integer,bool,integer
+```
+
+| Type | UPLC argument | Example JSON input |
+|---|---|---|
+| `integer` | Signed integer | `-7` |
+| `natural` | Integer greater than or equal to zero | `42` |
+| `bool` | Boolean | `true` |
+| `bytestring` | Byte string | `"#6869"` |
+| `string` | Text in the SMT string alphabet (U+0000 through U+2FFFF) | `"hi"` |
+| `data` | Plutus Data | `{"int":7}` |
+
+Each explicit `bytestring` argument ranges over sequences of bytes from
+`#00` through `#ff`, including the empty sequence. This restriction does
+not extend to byte strings nested in `data` or validator contexts.
+
+A replayed counterexample records one value in `counterexample.input` for a
+single argument and an ordered array such as `[-7,true,42]` for multiple
+arguments. When the solver omits an argument, replay can try zero, false,
+an empty string or byte string, or `I 0` for Data. The checker confirms a
+difference only after executing both programs on the concrete arguments.
+
+`--split-dispatch` requires exactly one `data` argument in function mode.
+`--inputs data,data,data` supplies three independent values. For V2 spending scripts, use
 `--mode validator --language PlutusV2` to supply a datum, redeemer and context
 from the same ledger-valid spend.
 
@@ -418,7 +445,9 @@ Dispatch progress and `query_diagnostics` distinguish search queries
 (`dispatch_proof_0_function_equivalent`). The catch-all uses
 `dispatch_proof_catch_all_` followed by the query name.
 
-Exported Lean files require the matching project dependencies. Each exported
+Exported Lean files require the matching project dependencies. For explicit
+`bytestring` arguments, exports use `#blaster_bytes` to translate the byte-range
+predicate into the same SMT regular expression as the CLI. Each exported
 query uses one solver. Active queries record their conclusive results and use
 the winning seed for portfolio runs. Inconclusive queries appear as comments
 that can be uncommented to retry them. The initial export and the original

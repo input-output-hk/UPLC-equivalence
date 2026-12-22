@@ -6,6 +6,16 @@ open Support Lean
 def settings : Support.Config := {
   mode := "function", inputs := "integer", timeout := 5, wallTimeout := 8 }
 
+open _root_.Equivalence.FunctionInput in
+#eval show IO Unit from do
+  let kinds ← IO.ofExcept (parse "integer,natural,integer,bool,string,bytestring,data")
+  let model := ["input2: (- 7)", "input0: 42"]
+  let some values := (candidates kinds model).head?
+    | throw <| IO.userError "Missing function arguments"
+  unless (arguments values).2 == (← IO.ofExcept (Json.parse
+      r##"[42,0,-7,false,"","#",{"int":0}]"##)) do
+    throw <| IO.userError "Function argument order or defaults changed"
+
 -- Specialized CEK Data lists and pairs denote the same UPLC constants.
 #eval show IO Unit from do
   let success := fun value => _root_.Equivalence.Acceptance.Result.success

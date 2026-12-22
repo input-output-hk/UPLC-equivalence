@@ -717,6 +717,86 @@ class CheckerProcess(unittest.TestCase):
             self.assertNotIn('broken pipe', report['explanation'])
             self.assert_portfolio_stopped(directory, 2)
 
+    def test_function_mixed_inputs_replay_and_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, new, emitted = (Path(directory) / name for name in ("old.uplc", "new.uplc", "check.lean"))
+            # The functions differ on just one tuple. Reversing the two integers
+            # or confusing a raw integer with Data prevents native confirmation.
+            conditions = [
+                "[[(builtin equalsInteger) a] (con integer 8)]",
+                "b",
+                "[[(builtin equalsByteString) c] (con bytestring #6869)]",
+                '[[(builtin equalsString) d] (con string "🙂")]',
+                "[[(builtin equalsData) e] (con data (I 7))]",
+                "[[(builtin equalsInteger) f] (con integer -3)]",
+                "[[(builtin equalsInteger) g] (con integer 4)]",
+            ]
+            for path, body in [(old, "(con integer 1)"), (new, "(con integer 2)")]:
+                if path == new:
+                    for condition in reversed(conditions):
+                        body = (f"(force [[[(force (builtin ifThenElse)) {condition}] "
+                                f"(delay {body})] (delay (con integer 1))])")
+                for name in reversed("abcdefg"):
+                    body = f"(lam {name} {body})"
+                path.write_text(f"(program 1.1.0 {body})")
+            signature = "natural,bool,bytestring,string,data,integer,integer"
+            result = subprocess.run(
+                [str(CLI), str(old), str(new), "--mode", "function", "--inputs", signature,
+                 "--steps", "500", "--emit-lean", str(emitted), "--json"],
+                cwd=ROOT, capture_output=True, text=True, timeout=60)
+            report = json.loads(result.stdout)
+            self.assertEqual((result.returncode, report["verdict"]), (1, "inequivalent"), report)
+            self.assertTrue(report["counterexample"]["replayed"])
+            self.assertEqual(report["counterexample"]["input"], [8, True, "#6869", "🙂", {"int": 7}, -3, 4])
+            checked = subprocess.run(["lake", "env", "lean", str(emitted)], cwd=ROOT,
+                                     capture_output=True, text=True, timeout=LEAN_PROOF_EXPORT_TIMEOUT)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_function_bytestring_domain_and_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, new, emitted = (Path(directory) / name for name in ("old.uplc", "new.uplc", "check.lean"))
+            old.write_text("(program 1.1.0 (lam x (con bool False)))")
+            above_ff = "[[(builtin lessThanByteString) (con bytestring #ff)] x]"
+            one_byte = "[[(builtin equalsInteger) [(builtin lengthOfByteString) x]] (con integer 1)]"
+            # A longer string can exceed #ff, but a single byte cannot.
+            for condition, code, verdict in [
+                (above_ff, 1, "inequivalent"),
+                (f"(force [[[(force (builtin ifThenElse)) {one_byte}] "
+                 f"(delay {above_ff})] (delay (con bool False))])", 0, "equivalent"),
+            ]:
+                new.write_text(f"(program 1.1.0 (lam x {condition}))")
+                result = subprocess.run(
+                    [str(CLI), str(old), str(new), "--mode", "function", "--inputs", "bytestring",
+                     "--steps", "100", "-j2", "--emit-lean", str(emitted), "--json"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=60)
+                report = json.loads(result.stdout)
+                self.assertEqual((result.returncode, report["verdict"]), (code, verdict), report)
+                if code:
+                    witness = report["counterexample"]
+                    self.assertTrue(witness["replayed"])
+                    self.assertGreater(bytes.fromhex(witness["input"].removeprefix("#")), b"\xff")
+            # An uninterpreted guard would admit a one-character string above U+00FF.
+            checked = subprocess.run(["lake", "env", "lean", str(emitted)], cwd=ROOT,
+                                     capture_output=True, text=True, timeout=LEAN_PROOF_EXPORT_TIMEOUT)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertIn("Valid", checked.stdout)
+
+    def test_function_natural_domain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, new = Path(directory) / "old.uplc", Path(directory) / "new.uplc"
+            old.write_text("(program 1.1.0 (lam n (con bool False)))")
+            new.write_text("(program 1.1.0 (lam n [[(builtin lessThanInteger) n] (con integer 0)]))")
+            for kind, code, verdict in [("natural", 0, "bounded_equivalent"),
+                                        ("integer", 1, "bounded_inequivalent")]:
+                result = subprocess.run(
+                    [str(CLI), str(old), str(new), "--mode", "function", "--inputs", kind,
+                     "--bounded", "--equivalence", "--steps", "100", "--json"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=30)
+                report = json.loads(result.stdout)
+                self.assertEqual((result.returncode, report["verdict"]), (code, verdict), report)
+                if code:
+                    self.assertLess(report["counterexample"]["input"], 0)
+
     def test_bounded_function_inputs_and_direction(self):
         with tempfile.TemporaryDirectory() as directory:
             old, new = Path(directory) / "old.uplc", Path(directory) / "new.uplc"

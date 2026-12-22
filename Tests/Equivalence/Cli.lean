@@ -107,6 +107,12 @@ open _root_.Equivalence.Cli (parse)
       ["--max-earlier-spending-redeemers", "-1"],
       ["--language", "PlutusV1"], ["--raw-context"],
       ["--mode", "function", "--inputs", "data3"],
+      ["--mode", "function", "--inputs", ""],
+      ["--mode", "function", "--inputs", ",data"],
+      ["--mode", "function", "--inputs", "integer,"],
+      ["--mode", "function", "--inputs", "bool,,data"],
+      ["--mode", "function", "--inputs", "integer,unknown"],
+      ["--mode", "function", "--inputs", "data,data", "--split-dispatch"],
       ["--mode", "function", "--max-inputs", "2"],
       ["--mode", "function", "--max-earlier-spending-redeemers", "0"],
       ["--max-inputs", "2", "--mode", "function"]] do

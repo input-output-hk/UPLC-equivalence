@@ -34,6 +34,22 @@ def observeValidator (bounded : Bool) : Result → Result
   | .unfinished => if bounded then .budgetExhausted else .unfinished
   | result => result
 
+/-- Bounded step exhaustion counts as rejection, leaving no unknown
+    observation. This makes absence of regression sufficient for preservation. -/
+theorem boundedPreservedOfNoRegression (oldV3 newV3 : Bool) (old new : Result) :
+    let a := Acceptance.accepts oldV3 (observeValidator true old)
+    let b := Acceptance.accepts newV3 (observeValidator true new)
+    ¬ Acceptance.Observation.Regression a b → Acceptance.Observation.Preserved a b := by
+  have total (v3 : Bool) (r : Result) :
+      ∃ b, Acceptance.accepts v3 (observeValidator true r) = some b := by
+    cases r <;> simp [observeValidator, Acceptance.accepts]
+    split <;> simp_all
+  obtain ⟨a, ha⟩ := total oldV3 old
+  obtain ⟨b, hb⟩ := total newV3 new
+  dsimp only
+  rw [ha, hb]
+  cases a <;> cases b <;> decide
+
 def executeValidator (program : Program) (args : List Term) (cpu memory : Nat) (v3 : Bool)
     (bounded := false) (budgeted := true) (steps := 100000) : Result :=
   observeValidator bounded (execute program args cpu memory v3 budgeted steps)

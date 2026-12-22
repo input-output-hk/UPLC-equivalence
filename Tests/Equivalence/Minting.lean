@@ -29,6 +29,33 @@ private def settings : Config := {
   maxSigners := 0
   wallTimeout := 90 }
 
+-- Reproduce the CI query outcomes without depending on Z3 timing. Only the
+-- reverse preservation query timed out among the four comparison queries.
+open _root_.Equivalence.Checker in
+#eval show IO Unit from do
+  let decode := fun v3 => IO.ofExcept
+    (PlutusCore.UPLC.TextEncoding.programFromString s!"(program 1.1.0 {policy v3 1})")
+  let old ← decode false
+  let new ← decode true
+  let c := { settings.toConfig with equivalence := true }
+  let domain := nativeDomainWitness c
+  let results := (queryNames c).map fun name =>
+    if name == "reverse_acceptance_preserved" || name.endsWith "_rejected" then
+      Blaster.Smt.Result.Undetermined
+    else .Valid
+  let report := classify c results old new domain
+  verdict report "bounded_equivalent"
+  expect report ["old_acceptance_witness", "replayed"] true
+  expect report ["queries", "reverse_acceptance_preserved"] "undetermined"
+  expect report ["derived_queries", "reverse_acceptance_preserved"] "reverse_no_acceptance_regression"
+  -- The forward proof cannot settle the reverse direction, and a strict
+  -- observation can remain unknown even if no regression was established.
+  let incomplete := (queryNames c).zipWith (fun name result =>
+    if name == "reverse_no_acceptance_regression" then .Undetermined else result) results
+  verdict (classify c incomplete old new domain) "inconclusive"
+  let strict := { c with bounded := false, budget := some (100000000, 1000000) }
+  verdict (classify strict results old new domain) "inconclusive"
+
 -- Compare the policy across versions and check the encoding of its replayed mint.
 #eval show IO Unit from do
   let report ← comparePrograms (policy false 1) (policy true 1) { settings with equivalence := true }

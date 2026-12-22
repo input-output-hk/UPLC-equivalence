@@ -277,6 +277,25 @@ private def queryResult (plan : Array (QueryId × Name)) (results : Array Blaste
     (id : QueryId) : Blaster.Smt.Result :=
   ((queryIndex? plan id).bind fun index => results[index]?).getD .Undetermined
 
+/-- Bounded observations are total, so a separate no-regression proof
+    settles an undetermined preservation query in the same direction.
+    Keep the raw results intact for diagnostics, provenance and Lean exports. -/
+private def boundedPreservationEvidence (c : Config) (result : QueryId → Blaster.Smt.Result)
+    (id : QueryId) : Option String := do
+  guard (c.bounded && (result id matches .Undetermined))
+  let proof ← match id with
+    | .preserved => some QueryId.noRegression
+    | .reversePreserved => some QueryId.reverseNoRegression
+    | _ => none
+  guard (result proof matches .Valid)
+  return proof.name
+
+private def comparisonsProved (c : Config) (plan : Array (QueryId × Name))
+    (results : Array Blaster.Smt.Result) : Bool :=
+  let result := queryResult plan results
+  let proved := fun id => (result id matches .Valid) || (boundedPreservationEvidence c result id).isSome
+  proved .preserved && (!c.equivalence || proved .reversePreserved)
+
 /-- Rejection settles only the direction starting at that script. -/
 def rejectionEvidence (c : Config) (query : Query) (results : Array Blaster.Smt.Result) : Option String := do
   let id := if query.sides[0]? == some 0 then QueryId.oldRejected else .newRejected
@@ -826,10 +845,7 @@ def solve (env : Environment) (c : Config) (oldProgram newProgram : PlutusCore.U
       if let some ref := checkedResults then ref.set dispatchResults
       return (dispatchResults.map (·.getD .Undetermined), oldAcceptanceModel)
     let mut results := #[]
-    let comparisonsProved := fun (checked : Array Blaster.Smt.Result) =>
-      let result := queryResult plan checked
-      (result .preserved matches .Valid) &&
-        (!c.equivalence || (result .reversePreserved matches .Valid))
+    let proved := comparisonsProved c plan
     for (id, declaration) in plan do
       let query := id.query declaration
       if id == .oldRejected && results.any (fun result => result matches .Falsified _) then
@@ -837,14 +853,14 @@ def solve (env : Environment) (c : Config) (oldProgram newProgram : PlutusCore.U
         -- will report a replayed regression or an inconclusive comparison.
         skipRemaining results.size "comparison disproved"
         break
-      if id == .oldRejected && comparisonsProved results then
+      if id == .oldRejected && proved results then
         progress "Starting: looking for an OLD-accepting replay"
         let witness := replayOldAcceptance c oldProgram newProgram [] convert
         if replayConfirmed witness then
           progress "Skipping: old_rejected (OLD acceptance confirmed by native replay)"
           if c.equivalence then progress "Skipping: new_rejected (both comparisons proved)"
           break
-      if id == .newRejected && comparisonsProved results then
+      if id == .newRejected && proved results then
         progress "Skipping: new_rejected (both comparisons proved)"
         break
       if let some evidence := queryEvidence c query results then
@@ -880,7 +896,7 @@ def solve (env : Environment) (c : Config) (oldProgram newProgram : PlutusCore.U
             progress s!"Derived: {previous.name} (from {evidence})"
     -- Minting and withdrawal synthesis use the full rejection query. Spending can
     -- still try its distinct witness subsets after an unsuccessful query.
-    if checksLedger c && comparisonsProved results && oldAcceptanceModel.isNone &&
+    if checksLedger c && proved results && oldAcceptanceModel.isNone &&
         (c.spending || c.skipOldRejected) then
       let rejection := queryResult plan results .oldRejected
       unless rejection matches .Valid do
@@ -980,7 +996,7 @@ def classify (c : Config) (results : Array Blaster.Smt.Result)
         regression := some witness
         break
       if diagnostic.isNone then diagnostic := some witness
-  let complete := (preserved matches .Valid) && (!c.equivalence || (reversePreserved matches .Valid))
+  let complete := comparisonsProved c plan results
   let boundedPrefix := if c.bounded then "bounded_" else ""
   let successVerdict := boundedPrefix ++ if c.equivalence then "equivalent" else "preserved"
   let failureVerdict := boundedPrefix ++ if c.equivalence then "inequivalent" else "regression"
@@ -1062,7 +1078,9 @@ def classify (c : Config) (results : Array Blaster.Smt.Result)
     | some witness => [("counterexample", witness)]
     | none => diagnostic.toList.map fun witness => ("diagnostic_counterexample", witness)
   let derivations := plan.toList.filterMap fun (id, declaration) =>
-    (queryEvidence c (id.query declaration) results).map fun evidence => (id.name, toJson evidence)
+    let evidence := (queryEvidence c (id.query declaration) results).orElse fun _ =>
+      boundedPreservationEvidence c result id
+    evidence.map fun source => (id.name, toJson source)
   let provenance := if derivations.isEmpty then [] else [("derived_queries", Json.mkObj derivations)]
   return report verdict explanation ([("input_domain", toJson (inputDomain c))] ++ details ++ ledgerFields ++ acceptanceFields ++ [
     ("queries", Json.mkObj (names.toList.zip (results.toList.map (toJson ∘ status)))),

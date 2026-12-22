@@ -507,6 +507,10 @@ usual meanings.
 On Linux and macOS, Ctrl-C and SIGTERM stop the checker and its solver workers. The CLI exits
 with status 130 for Ctrl-C and 143 for SIGTERM.
 
-Positive validator verdicts require an OLD-accepting witness in addition to valid
-preservation queries. A `valid` query by itself need not establish the final
-verdict. A timeout is never evidence of equivalence.
+Positive validator verdicts require an OLD-accepting witness and a proof of
+preservation in each requested direction. With `--bounded`, every execution
+either accepts or rejects, so a valid no-regression query also proves
+preservation in that direction. If the direct query times out, `queries`
+retains its `undetermined` status and `derived_queries` names the proof used.
+This implication does not hold for strict checks, where an execution can
+remain unfinished.

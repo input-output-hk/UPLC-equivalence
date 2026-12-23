@@ -209,23 +209,27 @@ class CheckerProcess(unittest.TestCase):
                     path.write_text("(program 1.1.0 (lam c (con unit ())))")
                 result = subprocess.run([str(CLI), str(old), str(new), "--format", "textual",
                     "--budget", "1000000", "10000", "--json",
-                    *(["--skip-old-rejected"] if skip else [])],
+                    *(["--skip-old-rejected", "--verbose"] if skip else [])],
                     cwd=ROOT, capture_output=True, text=True, timeout=30)
                 report = json.loads(result.stdout)
                 self.assertEqual((result.returncode, report["verdict"]), (0, "preserved"), report)
                 self.assertFalse(report['bounded'])
                 self.assertEqual(report['step_limit_kind'], 'analysis_guard')
-                stages = ["Starting: loading OLD script", "Starting: loading NEW script",
-                          "Starting: constructing a ledger-model-valid domain witness",
-                          "Starting: preparing symbolic checker"]
                 if skip:
-                    stages += ["Skipping: old_rejected (--skip-old-rejected)"]
-                stages += ["Starting: proving OLD-to-NEW acceptance preservation [acceptance_preserved]",
-                           "Skipping: no_acceptance_regression (derived from acceptance_preserved)"]
-                if not skip:
-                    stages += ["Starting: looking for an OLD-accepting replay",
-                               "Skipping: old_rejected (OLD acceptance confirmed by native replay)"]
-                stages += ["Starting: validating replay witnesses and classifying results"]
+                    stages = ["Starting: loading OLD script", "Starting: loading NEW script",
+                              "Starting: constructing a ledger-model-valid domain witness",
+                              "Starting: preparing symbolic checker",
+                              "Skipping: old_rejected (--skip-old-rejected)",
+                              "Starting: proving OLD-to-NEW acceptance preservation [acceptance_preserved]",
+                              "Skipping: no_acceptance_regression (derived from acceptance_preserved)",
+                              "Starting: validating replay witnesses and classifying results"]
+                else:
+                    stages = ["Loading scripts", "Checking for a ledger-valid input",
+                              "Preparing symbolic checker", "Checking OLD → NEW preservation",
+                              "  Preprocessing", "  Valid", "Checking OLD acceptance",
+                              "  Confirmed by replay", "Checking results"]
+                    self.assertNotIn("Skipping:", result.stderr)
+                    self.assertNotIn("acceptance_preserved", result.stderr)
                 offset = 0
                 for stage in stages:
                     position = result.stderr.find(stage, offset)
@@ -266,13 +270,14 @@ class CheckerProcess(unittest.TestCase):
                 self.assertEqual(diagnostic['reason'], reason)
                 self.assertEqual(diagnostic['status'], 'timeout' if reason == 'timeout' else 'unknown')
                 if reason == 'timeout':
-                    self.assertIn('Z3 timed out after 5s [acceptance_preserved]', result.stderr)
+                    self.assertIn('Z3 timed out after 5s', result.stderr)
+                    self.assertLess(result.stderr.index('Translating to SMT'), result.stderr.index('Z3 solving'))
                 else:
                     self.assertNotIn('timed out', result.stderr)
         with fake_z3('timeout') as env:
             result = self.solver_case(env, json_output=False)
-            self.assertIn('acceptance_preserved: Z3 timed out after 5s', result.stdout)
-            self.assertIn('Execution step bound: 1000', result.stdout)
+            self.assertIn('OLD → NEW preservation: Z3 timed out after 5s', result.stdout)
+            self.assertIn('Execution step bound: 1,000', result.stdout)
         with fake_z3('error') as env:
             result = self.solver_case(env)
             report = json.loads(result.stdout)
@@ -372,7 +377,7 @@ class CheckerProcess(unittest.TestCase):
                     "--max-inputs", "1", "--max-outputs", "1", "--max-signers", "1",
                     "--budget", "10000000000", "14000000", "--timeout", "5",
                     "--wall-timeout", "30", "--json"]
-            result = subprocess.run(args + ["--emit-lean", str(emitted)], cwd=ROOT,
+            result = subprocess.run(args + ["--verbose", "--emit-lean", str(emitted)], cwd=ROOT,
                                     capture_output=True, text=True, timeout=40)
             report = json.loads(result.stdout)
             self.assertEqual((result.returncode, report["verdict"]), (4, "vacuously_equivalent"), report)
@@ -465,9 +470,13 @@ class CheckerProcess(unittest.TestCase):
         code, output = self.invoke("(lam c (con unit ()))", "(lam c (error))",
                                    json_output=False)
         self.assertEqual(code, 1, output)
-        self.assertIn("regression:", output)
-        self.assertIn('Analysis step guard: 100000 (exhaustion alone is inconclusive)', output)
-        self.assertIn('Budget: {"cpu":1000000,"memory":10000}', output)
+        self.assertTrue(output.startswith("Result: Regression"), output)
+        self.assertLess(output.index("Counterexample:"), output.index("Comparison:"))
+        self.assertIn("Inputs: 0–1", output)
+        self.assertIn("Verification:", output)
+        self.assertRegex(output, r"Elapsed: [0-9]+\.[0-9]{3}s")
+        self.assertIn('Analysis step limit: 100,000 (exhaustion alone is inconclusive)', output)
+        self.assertIn('Budget: 1,000,000 CPU, 10,000 memory', output)
         self.assertIn("Cost model: bundled post-Conway E", output)
         self.assertIn("Counterexample:", output)
         self.assertIn("Replay: confirmed", output)
@@ -584,7 +593,7 @@ class CheckerProcess(unittest.TestCase):
                 diagnostic = report['query_diagnostics']['function_equivalent']
                 self.assertEqual((diagnostic['status'], diagnostic['winner_seed']), ('falsified', 1))
                 self.assertIn('(random-seed: 1) (solve-result: 1)', emitted.read_text())
-                self.assertEqual(result.stderr.count('Phase: preprocessing [function_equivalent]'), 1)
+                self.assertEqual(result.stderr.count('  Preprocessing'), 1)
                 self.assert_portfolio_stopped(directory, 2)
 
     def test_portfolio_cancels_blocked_loser(self):
@@ -1424,7 +1433,7 @@ def overridden : Mapping (Int × Bool) Int := broken
         witness = report["counterexample"]
         self.assertTrue(witness["ledger_validity"]["valid"])
         self.assertEqual(witness["arguments"]["old"][:2], [{"int": 7}, {"int": 11}])
-        result, report = self.dispatch_case(new, f"[(lam f f) {new}]", *flags, "--equivalence")
+        result, report = self.dispatch_case(new, f"[(lam f f) {new}]", *flags, "--verbose", "--equivalence")
         self.assertEqual(result.returncode, 0, report)
         self.assertEqual(report["dispatch"]["proof_fallback"], "not needed")
         self.assertTrue(report["dispatch"]["cases"][-1]["catch_all"])
@@ -1457,7 +1466,7 @@ def overridden : Mapping (Int × Bool) Int := broken
         test = f"[[(builtin lessThanEqualsInteger) (con integer 0)] {square}]"
         new = f"(lam c [(lam n {test}) [(builtin unIData) c]])"
         result, report = self.dispatch_case(
-            old, new, "--mode", "function", "--inputs", "data", "-j2", bounded=False)
+            old, new, "--verbose", "--mode", "function", "--inputs", "data", "-j2", bounded=False)
         self.assertEqual((result.returncode, report["verdict"]), (0, "equivalent"), report)
         for case in ["search_0", "proof_0", "proof_catch_all"]:
             name = f"dispatch_{case}_function_equivalent"
@@ -1553,7 +1562,7 @@ def overridden : Mapping (Int × Bool) Int := broken
         # The extra identity application changes the program without changing acceptance.
         body = old[len("(lam c "):-1]
         new = f"(lam c [(lam value value) {body}])"
-        result, report = self.dispatch_case(old, new, "--equivalence", "--dispatch-cases", "1")
+        result, report = self.dispatch_case(old, new, "--verbose", "--equivalence", "--dispatch-cases", "1")
         self.assertEqual(result.returncode, 0, report)
         self.assertEqual(report["verdict"], "bounded_equivalent", report)
         dispatch = report["dispatch"]
@@ -1575,7 +1584,7 @@ def overridden : Mapping (Int × Bool) Int := broken
         new = f"(lam c [(lam value value) {body}])"
         for flags in [(), ("--skip-old-rejected",)]:
             with self.subTest(flags=flags):
-                result, report = self.dispatch_case(old, new, "--equivalence", *flags)
+                result, report = self.dispatch_case(old, new, "--verbose", "--equivalence", *flags)
                 self.assertEqual(result.returncode, 0, report)
                 self.assertEqual(report["verdict"], "bounded_equivalent", report)
                 self.assertEqual(report["old_acceptance_status"], "accepted")
@@ -1945,7 +1954,7 @@ def overridden : Mapping (Int × Bool) Int := broken
                     selector.register(process.stderr, selectors.EVENT_READ)
                     self.assertTrue(selector.select(timeout=4), "Progress was buffered until worker completion")
                 line = process.stderr.readline()
-                self.assertIn("Starting: loading OLD script", line)
+                self.assertIn("Loading scripts", line)
                 self.assertIsNone(process.poll(), "Worker finished before live progress was observed")
                 stdout, _ = process.communicate(timeout=10)
                 self.assertEqual(process.returncode, 2, stdout)

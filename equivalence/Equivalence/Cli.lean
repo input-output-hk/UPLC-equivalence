@@ -29,6 +29,7 @@ structure Config extends Checker.Config where
   emitLean : Option String := none
   emitAssurance : Option String := none
   json : Bool := false
+  verbose : Bool := false
   help : Bool := false
   worker : Bool := false
 
@@ -119,6 +120,7 @@ Dispatch and solver
   --wall-timeout SECONDS             Total time limit (default 180)
 
 Reports and exports
+  --verbose                          Show detailed progress, queries and domain
   --json                             Print JSON instead of text on stdout
   --emit-lean FILE                   Save Lean queries for inspection
   --emit-assurance DIR               Write assurance.json and comparison.json
@@ -148,7 +150,8 @@ def phaseEvent? (line : String) : Option Solver.Phase := do
   let json ← (Json.parse (line.drop phasePrefix.length)).toOption
   (fromJson? json).toOption
 
-def observer : Solver.Observer where
+def observer (verbose := true) : Solver.Observer where
+  verbose := verbose
   message := progress
   phase := fun state => reportPhase state.phase state.query
 
@@ -223,6 +226,7 @@ def parse (c : Config) : List String → Except String Config
   | "--equivalence" :: rest => parse { c with equivalence := true } rest
   | "--budget" :: cpu :: memory :: rest => do
     parse { c with budget := some (← natOption "--budget CPU" cpu, ← natOption "--budget MEMORY" memory) } rest
+  | "--verbose" :: rest => parse { c with verbose := true } rest
   | "--json" :: rest => parse { c with json := true } rest
   | "--worker" :: rest => parse { c with worker := true, json := true } rest
   | "--dispatch-timeout" :: v :: rest => do
@@ -533,11 +537,11 @@ def run (c : Config) : IO Json := do
   let inputPath (path : String) : IO FilePath :=
     if c.emitAssurance.isSome then IO.FS.realPath path else pure path
   let purpose := if c.mode == "validator" then some c.purpose else none
-  progress "Starting: loading OLD script"
+  progress (if c.verbose then "Starting: loading OLD script" else "Loading scripts")
   reportPhase "loading"
   let (oldProgram, oldInput) ← readInput (← inputPath c.scripts[0]!) (c.oldFormat.getD c.format)
     c.oldValidator (some (c.toConfig.languageFor 0)) c.emitAssurance.isSome purpose
-  progress "Starting: loading NEW script"
+  if c.verbose then progress "Starting: loading NEW script"
   let (newProgram, newInput) ← readInput (← inputPath c.scripts[1]!) (c.newFormat.getD c.format)
     c.newValidator (some (c.toConfig.languageFor 1)) c.emitAssurance.isSome purpose
   let header ← if let some output := c.emitLean then do
@@ -553,7 +557,7 @@ def run (c : Config) : IO Json := do
         emitSource env c header
       else
         checkedExport.set (some (env, results))
-  let result ← Checker.check c.toConfig oldProgram newProgram observer inspectQueries
+  let result ← Checker.check c.toConfig oldProgram newProgram (observer c.verbose) inspectQueries
   if let some (env, results) ← checkedExport.get then
     progress "Starting: exporting checked Lean queries"
     reportPhase "exporting"
@@ -592,27 +596,26 @@ private partial def waitUntil (child : IO.Process.Child cfg) (deadline : Nat) : 
 
 /-- Forward worker diagnostics immediately, retaining them for malformed reports. -/
 def forwardDiagnostics (source : IO.FS.Handle) (phase : IO.Ref Solver.Phase)
-    (started : Nat) : IO String := do
+    (started : Nat) (verbose : Bool) : IO String := do
   let target ← IO.getStderr
   let mut captured := ""
   repeat
     let line ← source.getLine
     if line.isEmpty then break
-    let line ← match phaseEvent? line with
+    let messages ← match phaseEvent? line with
       | some current => do
         let previous ← phase.get
         phase.set current
-        pure (if previous.phase == current.phase && previous.query == current.query then ""
-          else s!"Phase: {Solver.describe current}\n")
-      | none => pure line
-    if line.isEmpty then continue
-    let elapsed := (← IO.monoMsNow) - started
-    let fraction := toString (elapsed % 1000)
-    let padding := String.mk (List.replicate (3 - fraction.length) '0')
-    let line := s!"[{elapsed / 1000}.{padding}{fraction}s] {line}"
-    target.putStr line
-    target.flush
-    captured := captured ++ line
+        if previous.phase == current.phase && previous.query == current.query then continue
+        if verbose then pure ["Phase: " ++ Solver.describe current]
+        else pure (Pretty.phaseLines current.phase current.query)
+      | none => pure [if line.endsWith "\n" then line.dropRight 1 else line]
+    let stamp := Pretty.duration ((← IO.monoMsNow) - started)
+    for message in messages do
+      let text := s!"[{stamp}] {message}\n"
+      target.putStr text
+      target.flush
+      captured := captured ++ text
   return captured
 
 /-- A second instance of this native executable isolates the checker so the parent
@@ -629,7 +632,7 @@ def supervise (args : List String) (c : Config) : IO (Except UInt32 Json) := do
     stderr := .piped }
   let phase ← IO.mkRef ({} : Solver.Phase)
   let output ← IO.asTask child.stdout.readToEnd (prio := .dedicated)
-  let errors ← IO.asTask (forwardDiagnostics child.stderr phase started) (prio := .dedicated)
+  let errors ← IO.asTask (forwardDiagnostics child.stderr phase started c.verbose) (prio := .dedicated)
   let ended ← waitUntil child (started + c.wallTimeout * 1000)
   if let .interrupted signal := ended then return .error (128 + signal)
   let stdout ← IO.ofExcept output.get
@@ -652,62 +655,7 @@ def exitCode (r : Json) : UInt32 :=
   | some "vacuously_bounded_preserved" | some "vacuously_bounded_equivalent" => 4
   | _ => 3
 
-def printReport (json : Bool) (r : Json) : IO Unit := do
-  if json then IO.println r.pretty
-  else
-    IO.println s!"{(r.getObjValAs? String "verdict").toOption.getD "error"}: {(r.getObjValAs? String "explanation").toOption.getD ""}"
-    if let .ok domain := r.getObjValAs? String "input_domain" then
-      IO.println s!"Input domain: {domain}"
-    if let .ok steps := r.getObjValAs? Nat "steps" then
-      if (r.getObjValAs? String "step_limit_kind").toOption == some "execution_bound" then
-        IO.println s!"Execution step bound: {steps}"
-      else
-        IO.println s!"Analysis step guard: {steps} (exhaustion alone is inconclusive)"
-    if let .ok budget := r.getObjVal? "budget" then
-      if budget != Json.null then IO.println s!"Budget: {budget.compress}"
-    if let .ok execution := r.getObjValAs? String "execution" then
-      IO.println s!"Execution: {execution}"
-    if let .ok model := r.getObjValAs? String "cost_model" then
-      IO.println s!"Cost model: {model}"
-    if let .ok queries := r.getObjVal? "queries" then
-      for name in #["program_identity", "function_equivalent", "bounded_function_preserved", "bounded_function_equivalent", "no_acceptance_regression", "acceptance_preserved", "reverse_no_acceptance_regression", "reverse_acceptance_preserved"] do
-        if let .ok value := queries.getObjValAs? String name then IO.println s!"  {name}: {value}"
-      if let .ok verification := r.getObjValAs? String "verification" then IO.println verification
-    if let .ok diagnostics := r.getObjVal? "query_diagnostics" then
-      if let .ok entries := diagnostics.getObj? then
-        for (name, diagnostic) in entries.toList do
-          let reason := (diagnostic.getObjValAs? String "reason").toOption.getD "unknown"
-          match (diagnostic.getObjValAs? String "status").toOption with
-          | some "case_timeout" =>
-            let limit := (diagnostic.getObjValAs? Nat "limit_seconds").toOption.getD 0
-            let phase := (diagnostic.getObjValAs? String "phase").toOption.getD "unknown"
-            IO.println s!"  {name}: dispatch case stopped after {limit}s during {phase}"
-          | some "timeout" =>
-            let limit := (diagnostic.getObjValAs? Nat "limit_seconds").toOption.getD 0
-            IO.println s!"  {name}: Z3 timed out after {limit}s"
-          | some "valid" | some "falsified" =>
-            let seed := (diagnostic.getObjValAs? Nat "winner_seed").toOption.map toString |>.getD "default"
-            IO.println s!"  {name}: Z3 portfolio finished with seed {seed}"
-          | _ => IO.println s!"  {name}: Z3 returned unknown ({reason})"
-    if let .ok dispatch := r.getObjVal? "dispatch" then
-      if let .ok cases := dispatch.getObjValAs? (Array Json) "cases" then
-        if (dispatch.getObjValAs? Bool "exhaustive").toOption == some true then
-          IO.println s!"Dispatch partition: {cases.size} cases checked (including the catch-all when reached)"
-        else IO.println s!"Dispatch search: {cases.size} cases tried"
-      if let .ok winner := dispatch.getObjVal? "winning_case" then
-        if winner != Json.null then
-          let fields := ["input", "datum", "redeemer"].filterMap fun name =>
-            (winner.getObjValAs? String name).toOption.map fun value => s!"{name}={value}"
-          IO.println s!"  Winning case: {String.intercalate "; " fields}"
-          if let .ok exclusions := winner.getObjValAs? (List String) "exclusions" then
-            for condition in exclusions do IO.println s!"    {condition}"
-    if let .ok witness := r.getObjVal? "counterexample" then
-      IO.println <| Pretty.counterexample ((r.getObjValAs? String "mode").toOption == some "validator") witness
-    if (r.getObjVal? "mapping").isOk then
-      if let .ok diagnostic := r.getObjVal? "diagnostic_counterexample" then
-        if let .ok reason := diagnostic.getObjValAs? String "reason" then
-          IO.println s!"Mapped replay: {reason}"
-    if (r.getObjVal? "old_acceptance_witness").isOk then
-      IO.println "OLD acceptance: confirmed by native replay (input available with --json)"
+def printReport (json : Bool) (r : Json) (verbose := false) (elapsed := 0) : IO Unit :=
+  IO.println (if json then r.pretty else Pretty.reportText r verbose elapsed)
 
 end Equivalence.Cli

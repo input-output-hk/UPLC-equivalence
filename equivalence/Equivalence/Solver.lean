@@ -21,6 +21,12 @@ structure Phase where
 structure Observer where
   message : String → IO Unit := fun _ => pure ()
   phase : Phase → IO Unit := fun _ => pure ()
+  /-- Preserve detailed messages by default for library observers. -/
+  verbose : Bool := true
+
+def Observer.log (o : Observer) (detail : String) (brief := "") : IO Unit := do
+  let text := if o.verbose then detail else brief
+  unless text.isEmpty do o.message text
 
 def Observer.reportPhase (observer : Observer) (phase : String)
     (query : Option String := none) : IO Unit :=
@@ -128,12 +134,14 @@ def runQuery (proposition : Expr) (query : String) (timeout : Nat) (generateCex 
         ("reason", toJson reason), ("limit_seconds", toJson timeout)] ++
         if jobs > 1 then [("workers", toJson jobs), ("winner_seed", toJson outcome.seed)] else []
       if let some ref := diagnostics then ref.modify (·.push (query, Json.mkObj fields))
-      observer.message (if jobs > 1 then
+      observer.log (if jobs > 1 then
         match result with
         | .Undetermined => s!"Z3 portfolio returned unknown [{query}]: {reason}"
         | _ => s!"Z3 portfolio finished [{query}] with seed {outcome.seed.map toString |>.getD "default"}"
       else if timedOut then s!"Z3 timed out after {timeout}s [{query}]"
       else s!"Z3 returned unknown [{query}]: {reason}")
+        (if timedOut then s!"  Z3 timed out after {timeout}s"
+         else if result matches .Undetermined then s!"  Z3 returned unknown ({reason})" else "")
     observer.reportPhase "validation" (some query)
     return result
   let (result, _) ← action.run env
@@ -172,7 +180,8 @@ def runQueryTimed (environment : Environment) (goal : MetaM Expr) (query : Strin
   catch error =>
     unless ← token.isSet do throw error
     let state ← phase.get
-    observer.message s!"Dispatch case stopped after {wall}s during {describe state}"
+    observer.log s!"Dispatch case stopped after {wall}s during {describe state}"
+      s!"  Case stopped after {wall}s during {describe { state with query := none }}"
     if let some ref := diagnostics then ref.modify (·.push (query, Json.mkObj [
       ("phase", toJson state.phase), ("status", toJson "case_timeout"),
       ("reason", toJson "dispatch case deadline"), ("limit_seconds", toJson wall)]))

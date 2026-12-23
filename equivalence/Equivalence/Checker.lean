@@ -610,10 +610,13 @@ private def runDispatchQuery (c : Config) (goal : MetaM Expr) (name : String)
   try
     match ← Solver.runQueryTimed (← getEnv) goal name c.timeout c.dispatchTimeout
         diagnostics observer c.solverJobs c.solverSeed with
-    | some result => pure (result, status result)
+    | some result =>
+      observer.log s!"Finished: {name}: {status result}" s!"  {(status result).capitalize}"
+      pure (result, status result)
     | none => pure (.Undetermined, "case_timeout")
   catch error =>
-    observer.message s!"Dispatch case could not be checked [{name}]: {← error.toMessageData.toString}"
+    let reason ← error.toMessageData.toString
+    observer.log s!"Dispatch case could not be checked [{name}]: {reason}" s!"  Case could not be checked: {reason}"
     pure (.Undetermined, "error")
 
 private def Config.dispatchDomain (c : Config) : Dispatch.Domain :=
@@ -669,7 +672,7 @@ private def searchDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC
       -- decodeModel prefixes the two inputs pinned by probe. Keep them even
       -- when replay used defaults for the remaining transaction fields.
       return if checksLedger c && replayed.isEmpty then model.take 2 else replayed
-    observer.message s!"Starting: {label}: {candidate.describe}"
+    observer.log s!"Starting: {label}: {candidate.describe}" s!"Dispatch search case {index+1} ({candidate.describe})"
     for ((id, declaration), queryIndex) in plan.zipIdx do
       unless c.mode == "function" || id == .noRegression || id == .reverseNoRegression do continue
       let query := id.query declaration
@@ -678,7 +681,7 @@ private def searchDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC
       let confirmed := fun (model : List String) outcomes extra (label : String) => do
         let record := caseReport outcomes (("replayed", toJson true) :: extra)
         if let some ref := info then ref.set (summary (tried.push record) record)
-        observer.message s!"Finished: {label}: regression confirmed by native replay in the original domain"
+        observer.log s!"Finished: {label}: regression confirmed by native replay in the original domain" "  Difference confirmed by replay"
         let results := Array.replicate plan.size (.Undetermined : Blaster.Smt.Result)
         return some (results.set! queryIndex (.Falsified model))
       -- Literal/shape dispatch can already distinguish the scripts on a valid
@@ -689,7 +692,7 @@ private def searchDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC
       for (probe, continuingOnly) in probes do
         let suffix := if continuingOnly then "_continuing" else ""
         let label := name ++ suffix
-        if continuingOnly then observer.message s!"Starting: {label}: {probe.describe}"
+        if continuingOnly then observer.log s!"Starting: {label}: {probe.describe}" "  Checking continuing output"
         let goal := do
           let predicate ← queryPredicate c query programs
           if continuingOnly then continuingGoal probe predicate
@@ -701,11 +704,11 @@ private def searchDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC
           if let some model := replayModel probe bindings reverse continuingOnly then
             let extra := if continuingOnly then [("continuing_output", toJson true)] else []
             return ← confirmed model outcomes extra label
-          observer.message s!"Finished: {label}: countermodel did not pass strict decoding and native replay"
+          observer.log s!"Finished: {label}: countermodel did not pass strict decoding and native replay" "  Candidate failed replay"
     tried := tried.push (caseReport outcomes [])
     if let some ref := info then ref.set (summary tried Json.null)
   if let some ref := info then ref.set (summary tried Json.null)
-  observer.message "Dispatch search did not establish a difference; checking an exhaustive proof partition"
+  observer.log "Dispatch search did not establish a difference; checking an exhaustive proof partition"
   return none
 
 /-- Every discovered guard is checked on the original context schema, excluding
@@ -732,7 +735,7 @@ private def proveDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC.
     ("partition_cases", toJson (discovery.cases.size + 1)), ("exhaustive", toJson true),
     ("proved_queries", toJson (proved : Array String)), ("winning_case", winner),
     ("proof_fallback", toJson (if fallback then "original full domain" else "not needed"))]
-  observer.message s!"Dispatch proof partition: {discovery.cases.size + 1} cases, including the catch-all"
+  observer.log s!"Dispatch proof partition (including catch-all): {discovery.cases.size + 1}"
   for index in [:discovery.cases.size + 1] do
     let candidate := discovery.cases[index]?
     let label := if candidate.isSome then s!"dispatch_proof_{index}" else "dispatch_proof_catch_all"
@@ -749,7 +752,9 @@ private def proveDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC.
       if let some model := candidate.bind (·.model []) then
         if replayConfirmed (replayOldAcceptance c oldProgram newProgram model convert) then
           oldAcceptanceModel := some model
-    observer.message s!"Starting: {label}: {(candidate.map Dispatch.Case.describe).getD "all inputs not covered by earlier cases"}"
+    let description := (candidate.map Dispatch.Case.describe).getD "remaining inputs"
+    observer.log s!"Starting: {label}: {description}"
+      s!"Partition case {index + 1}/{discovery.cases.size + 1} ({description})"
     for ((id, declaration), queryIndex) in comparisons do
       let query := id.query declaration
       let name := label ++ "_" ++ id.name
@@ -770,10 +775,10 @@ private def proveDispatch (c : Config) (oldProgram newProgram : PlutusCore.UPLC.
           let record := caseReport outcomes [("replayed", toJson true)]
           tried := tried.push record
           if let some ref := info then ref.set (summary tried record #[] false)
-          observer.message s!"Finished: {name}: regression confirmed by native replay in the original domain"
+          observer.log s!"Finished: {name}: regression confirmed by native replay in the original domain" "  Difference confirmed by replay"
           return ((Array.replicate plan.size none).set! queryIndex (some (.Falsified replayed)),
             oldAcceptanceModel)
-        observer.message s!"Finished: {name}: countermodel did not pass strict decoding and native replay"
+        observer.log s!"Finished: {name}: countermodel did not pass strict decoding and native replay" "  Candidate failed replay"
     tried := tried.push (caseReport outcomes [])
     if let some ref := info then ref.set (summary tried Json.null #[] true)
   let mut proved := #[]
@@ -793,9 +798,8 @@ private def synthesizeOldAcceptance (c : Config)
     (oldProgram newProgram : PlutusCore.UPLC.Term.Program) (convert : Option ReplayConverter) (programs : Array Expr)
     (diagnostics : Option (IO.Ref (Array (String × Json)))) (observer : Solver.Observer) :
     MetaM (Option (List String)) := do
-  let progress := observer.message
   let query : Query := QueryId.oldRejected.query c.rejectionDeclaration
-  progress "Starting: synthesizing an OLD-accepting witness"
+  observer.log "Starting: synthesizing an OLD-accepting witness" "Searching for an input OLD accepts"
   if !c.spending then
     observer.reportPhase "preprocessing" (some "old_acceptance_witness_search")
     let goal ← queryProposition c query programs
@@ -832,12 +836,12 @@ private def synthesizeOldAcceptance (c : Config)
       let bindings := bindings ++ aliases ++ sharedDatum.flatMap (fun value =>
         names.map fun name => name ++ ": " ++ value)
       if replayConfirmed (replayOldAcceptance c oldProgram newProgram bindings convert) then
-        progress "Finished: ledger-valid OLD acceptance confirmed by native replay"
+        observer.log "Finished: ledger-valid OLD acceptance confirmed by native replay" "  OLD acceptance confirmed by replay"
         return some bindings
-      else progress "Finished: structured witness model failed validated replay"
+      else observer.log "Finished: structured witness model failed validated replay" "  Candidate failed replay"
     else
       -- Rejection on this search subset is not rejection on the domain.
-      progress s!"Finished: structured witness search: {status candidate}"
+      observer.log s!"Finished: structured witness search: {status candidate}" s!"  Witness search returned {status candidate}"
   return none
 
 /-- Call Blaster in-process on propositions constructed from decoded programs.
@@ -849,12 +853,11 @@ def solve (env : Environment) (c : Config) (oldProgram newProgram : PlutusCore.U
     (dispatchInfo : Option (IO.Ref Json) := none) (convert : Option ReplayConverter := none) : IO (Array Blaster.Smt.Result × Option (List String)) := do
   if c.newContext.isSome && convert.isNone then
     throw (IO.userError "The context converter is unavailable.")
-  let progress := observer.message
   let programs := #[toExpr oldProgram, toExpr newProgram]
   let plan := queryPlan c
   let skipRemaining := fun (checked : Nat) (reason : String) => do
     for (id, _) in plan.toList.drop checked do
-      progress s!"Skipping: {id.name} ({reason})"
+      observer.log s!"Skipping: {id.name} ({reason})"
   let action : MetaM (Array Blaster.Smt.Result × Option (List String)) := do
     let (dispatchResults, oldAcceptanceModel) ← if c.splitDispatch then
         do
@@ -877,33 +880,35 @@ def solve (env : Environment) (c : Config) (oldProgram newProgram : PlutusCore.U
         skipRemaining results.size "comparison disproved"
         break
       if id == .oldRejected && proved results then
-        progress "Starting: looking for an OLD-accepting replay"
+        observer.log "Starting: looking for an OLD-accepting replay" "Checking OLD acceptance"
         let witness := replayOldAcceptance c oldProgram newProgram [] convert
         if replayConfirmed witness then
-          progress "Skipping: old_rejected (OLD acceptance confirmed by native replay)"
-          if c.equivalence then progress "Skipping: new_rejected (both comparisons proved)"
+          observer.log "Skipping: old_rejected (OLD acceptance confirmed by native replay)" "  Confirmed by replay"
+          if c.equivalence then observer.log "Skipping: new_rejected (both comparisons proved)"
           break
       if id == .newRejected && proved results then
-        progress "Skipping: new_rejected (both comparisons proved)"
+        observer.log "Skipping: new_rejected (both comparisons proved)"
         break
       if let some evidence := queryEvidence c query results then
-        progress s!"Skipping: {query.name} (derived from {evidence})"
+        observer.log s!"Skipping: {query.name} (derived from {evidence})"
         results := results.push .Valid
         if let some ref := checkedResults then ref.modify (·.push none)
         continue
-      let primary ← match (dispatchResults[results.size]?).getD none with
+      let cached := (dispatchResults[results.size]?).join
+      let primary ← match cached with
         | some result =>
-            progress s!"Using dispatch evidence [{query.name}]"
+            observer.log s!"Using dispatch evidence [{query.name}]"
             pure result
         | none => do
-            progress s!"Starting: {id.description} [{id.name}]"
+            observer.log s!"Starting: {id.description} [{id.name}]"
             observer.reportPhase "preprocessing" (some query.name)
             let proposition ← queryProposition c query programs
             Solver.runQuery proposition id.name c.timeout (id != .newRejected)
               diagnostics observer c.solverJobs c.solverSeed
       if let some ref := checkedResults then ref.modify (·.push (some primary))
       results := results.push primary
-      progress s!"Finished: {query.name}: {status primary}"
+      let summary := if cached.isSome then "" else s!"  {(status primary).capitalize}"
+      observer.log s!"Finished: {query.name}: {status primary}" summary
       if c.mode == "validator" && query.sides.size == 2 then
         if let .Falsified model := primary then
           let witness := replayCounterexample c oldProgram newProgram model (query.sides[0]? == some 1) convert
@@ -916,7 +921,7 @@ def solve (env : Environment) (c : Config) (oldProgram newProgram : PlutusCore.U
           if let some evidence := queryEvidence c previous results then
             results := results.set! i .Valid
             if let some ref := checkedResults then ref.modify (fun rows => rows.set! i none)
-            progress s!"Derived: {previous.name} (from {evidence})"
+            observer.log s!"Derived: {previous.name} (from {evidence})"
     -- Minting and withdrawal synthesis use the full rejection query. Spending can
     -- still try its distinct witness subsets after an unsuccessful query.
     if checksLedger c && proved results && oldAcceptanceModel.isNone &&
@@ -1195,21 +1200,20 @@ def check (c : Config) (oldProgram newProgram : PlutusCore.UPLC.Term.Program)
   if checksLedger c then
     IO.ofExcept (validateValidatorProgram "OLD" (c.languageFor 0) oldProgram)
     IO.ofExcept (validateValidatorProgram "NEW" (c.languageFor 1) newProgram)
-  let progress := observer.message
   observer.reportPhase "preprocessing"
   if c.mode == "function" && c.mapping.isNone && decide (oldProgram = newProgram) then
-    progress "Finished: program_identity: identical decoded UPLC programs"
+    observer.log "Finished: program_identity: identical decoded UPLC programs" "Decoded programs are identical"
     return classifyFunction c #[] oldProgram newProgram
   observer.reportPhase "validation"
-  if checksLedger c then progress "Starting: constructing a ledger-model-valid domain witness"
+  if checksLedger c then observer.log "Starting: constructing a ledger-model-valid domain witness" "Checking for a ledger-valid input"
   let domainWitness := if checksLedger c then nativeDomainWitness c else none
   if checksLedger c && domainWitness.isNone then
     return report "inconclusive" "Could not construct a ledger-valid context witnessing the selected domain; no preservation claim is made."
       ([("domain_status", toJson "unestablished"), ("input_domain", toJson (inputDomain c))] ++
         c.languageFields)
-  if checksLedger c then progress "Finished: ledger-model-valid domain witness constructed"
+  if checksLedger c then observer.log "Finished: ledger-model-valid domain witness constructed"
   -- Resolve dependencies when the checker is used outside Lake or the repository.
-  progress "Starting: preparing symbolic checker"
+  observer.log "Starting: preparing symbolic checker" "Preparing symbolic checker"
   observer.reportPhase "preprocessing"
   initSearchPath toolchainRoot (moduleSearchPath.map FilePath.mk)
   let imports : Array Import := #[`Equivalence.FunctionInput, `Equivalence.Queries, `Equivalence.ValidContext,
@@ -1224,12 +1228,13 @@ def check (c : Config) (oldProgram newProgram : PlutusCore.UPLC.Term.Program)
   inspectQueries env #[]
   let checkedResults ← IO.mkRef #[]
   let diagnostics ← IO.mkRef #[]
-  if c.skipOldRejected then progress "Skipping: old_rejected (--skip-old-rejected)"
+  if c.skipOldRejected then observer.log "Skipping: old_rejected (--skip-old-rejected)"
   let dispatchInfo ← IO.mkRef Json.null
   let (results, oldAcceptanceModel) ←
     solve env c oldProgram newProgram (some checkedResults) (some diagnostics) observer (some dispatchInfo) convert
   inspectQueries env (← checkedResults.get)
-  progress "Starting: validating replay witnesses and classifying results"
+  observer.log "Starting: validating replay witnesses and classifying results"
+    (if results.any (· matches .Falsified _) then "Replaying witnesses and checking results" else "Checking results")
   observer.reportPhase "validation"
   let result ← match c.mapping, (results[0]? : Option Blaster.Smt.Result) with
     | some spec, some (.Falsified model) => do

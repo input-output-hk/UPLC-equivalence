@@ -186,8 +186,10 @@ result, even if both decoders fail. Errors and limits follow the ordinary
 function rules. Mapped checks skip shortcuts based on identical programs or
 execution states because the two output mappings can differ.
 
-Counterexamples show the shared `input`, each side’s `arguments`, raw `old`
-and `new` outcomes and, when both constants decode, `mapped_results`.
+The text report shows the shared input first, followed by separate OLD and
+NEW sections with each side’s arguments, raw result and mapped result.
+With `--json`, these appear as `input`, `arguments`, raw `old` and `new`
+outcomes and, when both constants decode, `mapped_results`.
 Mapped arguments and results of type `Const` carry a `kind` and a `value`.
 For example, `{"kind":"string","value":"#ff"}` is text and
 `{"kind":"bytestring","value":"#ff"}` is a single byte.
@@ -491,24 +493,37 @@ object.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--json` | Off | Print the final report as JSON instead of readable text. |
+| `--verbose` | Off | Include query identifiers, skipped checks, derivations, solver seeds and full domain restrictions. |
 | `--emit-assurance DIR` | None | Export assurance evidence for a NEW blueprint to a fresh directory. |
 | `--emit-lean FILE` | None | Export the checked Lean queries with the same domain and bounds. |
 | `-h`, `--help` | — | Print usage and options. Running without arguments also prints help. |
 
 Prefix a dash-prefixed export name with `./`, as in `--emit-lean ./--json`.
 
-Progress is printed on stderr with elapsed time and the current phase. The final
-report is printed on stdout. Text counterexamples show both outcomes and a named
-V3 context, including exact lovelace and decimal ADA amounts. Application-specific
-payloads retain textual Data syntax.
+Progress streams to stderr with elapsed time. Each query shows preprocessing,
+SMT translation and Z3 solving as those phases start. Some queries finish
+during preprocessing. Use `--verbose` to see the detailed event stream.
+
+The final text report on stdout starts with the verdict and any replayed
+counterexample. It then lists the comparison settings, input domain,
+verification evidence, applicable diagnostics and total elapsed time.
+Validator reports summarize the structured transaction domain. Use
+`--verbose` or `--json` for all restrictions. Validator counterexamples
+show both outcomes and a named V3 context, including exact lovelace and
+decimal ADA amounts. Application-specific payloads retain textual Data syntax.
 
 JSON includes the verdict, query outcomes, domain and limits, and applicable
 counterexample or acceptance-witness information. Timeouts identify their phase;
 `query_diagnostics` can retain an auxiliary query's timeout even when another
 query or native witness later establishes the final verdict. Read the final
 verdict rather than treating each diagnostic as the overall outcome.
+For example, the initial `old_rejected` query can time out before a separate
+search finds an input that OLD accepts. Once native replay confirms that
+input, `queries.old_rejected` is `falsified` and the initial timeout remains
+in `query_diagnostics`.
 
-Dispatch progress and `query_diagnostics` distinguish search queries
+With `--json`, adding `--verbose` affects only stderr. Detailed dispatch
+progress and `query_diagnostics` distinguish search queries
 (`dispatch_search_0_function_equivalent`) from proof queries
 (`dispatch_proof_0_function_equivalent`). The catch-all uses
 `dispatch_proof_catch_all_` followed by the query name.

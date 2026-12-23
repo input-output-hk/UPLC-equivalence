@@ -3,6 +3,7 @@ import Equivalence.Cli
 open Equivalence.Cli
 
 def main (args : List String) : IO UInt32 := do
+  let started ← IO.monoMsNow
   let parsed := parse {} args
   if args.isEmpty || parsed.toOption.any (·.help) then
     IO.println usage
@@ -17,5 +18,5 @@ def main (args : List String) : IO UInt32 := do
     match result with
     | .error code => return code
     | .ok report =>
-      printReport config.json report
+      printReport config.json report config.verbose ((← IO.monoMsNow) - started)
       return exitCode report

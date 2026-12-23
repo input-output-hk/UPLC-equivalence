@@ -9,6 +9,29 @@ private def expectText (text fragment : String) : IO Unit := do
     throw <| IO.userError s!"Missing {fragment}:\n{text}"
 
 #eval show IO Unit from do
+  let args := fun (xs : List Int) => toJson (xs.map (FunctionInput.constantJson ∘ PlutusCore.UPLC.Term.Const.Integer))
+  let result := fun n => Json.mkObj [("result", Checker.valueJson (.VCon (.Integer n)))]
+  let witness := Json.mkObj [
+    ("input", toJson [100, 31, 60]), ("direction", toJson "function_outcomes"),
+    ("arguments", Json.mkObj [("old", args [100, 31, 60]), ("new", args [100, 29, 60])]),
+    ("old", result 51), ("new", result 48), ("replayed", toJson true),
+    ("mapped_results", Json.mkObj [("old", toJson 51), ("new", toJson 52)])]
+  let text := Equivalence.Pretty.counterexample false witness
+  unless text == "Counterexample:
+  Input: (100, 31, 60)
+
+  OLD:
+    Arguments: [100, 31, 60]
+    Result: 51
+    Mapped result: 51
+
+  NEW:
+    Arguments: [100, 29, 60]
+    Result: 48
+    Mapped result: 52" do
+    throw <| IO.userError s!"Unexpected mapped counterexample:\n{text}"
+
+#eval show IO Unit from do
   let datum := Data.Constr 0 [.Constr 0 [], .I 1000000]
   let raw := ValidContext.context
     { datum, redeemer := .I 1, unused := { fee := .I 8298 }, validRange := Context.range 1000 2000 }
@@ -69,5 +92,55 @@ private def expectText (text fragment : String) : IO Unit := do
     expectText numericText fragment
   let malformed := Json.mkObj [("input", Json.mkObj [("unknown", toJson "payload")])]
   expectText (Equivalence.Pretty.counterexample true malformed) "unknown"
+
+#eval show IO Unit from do
+  let report ← IO.ofExcept (Json.parse r#"{
+    "verdict":"vacuously_bounded_preserved",
+    "explanation":"OLD accepts no input.",
+    "queries":{"acceptance_preserved":"valid","old_rejected":"valid"},
+    "derived_queries":{"acceptance_preserved":"old_rejected"},
+    "dispatch":{"search_cases":[],"cases":[{}],"partition_cases":2,
+                "proof_fallback":"original full domain"},
+    "query_diagnostics":{"dispatch_proof_0_acceptance_preserved":{
+      "status":"case_timeout","limit_seconds":10,"phase":"preprocessing"}}
+  }"#)
+  let text := Equivalence.Pretty.reportText report false 12007
+  for fragment in ["Result: Vacuously preserved (bounded)", "OLD rejects every input: proved",
+      "OLD → NEW preservation: derived from", "Partition cases tried: 1 of 2",
+      "Partition proof incomplete", "case stopped after 10s", "Elapsed: 12.007s"] do
+    expectText text fragment
+  let verbose := Equivalence.Pretty.reportText report true 12007
+  expectText verbose "acceptance_preserved: derived from old_rejected"
+  expectText verbose "dispatch_proof_0_acceptance_preserved"
+
+#eval show IO Unit from do
+  let report ← IO.ofExcept (Json.parse r#"{
+    "verdict":"inconclusive","diagnostic_counterexample":{
+      "reason":"Decoder failed","input":42,
+      "arguments":{"old":[{"kind":"integer","value":42}],"new":[]},
+      "old":{"result":{"kind":"integer","value":7}},"new":{"kind":"error"}
+    }
+  }"#)
+  let text := Equivalence.Pretty.reportText report false 20
+  for fragment in ["Unconfirmed replay:", "Decoder failed", "Input: 42",
+      "Arguments: [42]", "Result: 7", "Result: error"] do
+    expectText text fragment
+  if (text.splitOn "Counterexample:").length > 1 then
+    throw <| IO.userError "Unconfirmed replay presented as a counterexample"
+
+#eval show IO Unit from do
+  let report ← IO.ofExcept (Json.parse r#"{
+    "verdict":"equivalent","old_acceptance_status":"accepted",
+    "queries":{"old_rejected":"falsified"},
+    "query_diagnostics":{"old_rejected":{"status":"timeout","limit_seconds":20}}
+  }"#)
+  let text := Equivalence.Pretty.reportText report false 21300
+  expectText text "OLD acceptance: confirmed by native replay"
+  expectText text "Initial OLD rejection query: Z3 timed out after 20s"
+  if (text.splitOn "OLD rejects every input").length > 1 then
+    throw <| IO.userError "Duplicated rejection claim after successful replay"
+  let verbose := Equivalence.Pretty.reportText report true 21300
+  expectText verbose "old_rejected: refuted by native replay"
+  expectText verbose "old_rejected (direct query): Z3 timed out after 20s"
 
 end Tests.Equivalence.Pretty

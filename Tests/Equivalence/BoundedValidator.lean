@@ -57,6 +57,16 @@ def loop : String := "(lam c [(lam x [x x]) (lam x [x x])])"
   let only42 := acceptIf s!"[[(builtin equalsData) {datumTerm}] (con data (I 42))]"
   let r ← comparePrograms only42 accept { settings with steps := 1000 }
   verdict r "bounded_preserved"
+  expect r ["queries", "acceptance_preserved"] "valid"
+  expect r ["queries", "old_rejected"] "falsified"
+  expect (← dataField (← field r ["old_acceptance_witness", "input"]) [2, 1, 0]) ["int"] (42 : Int)
+  -- Both preservation directions hold, but universal rejection is false.
+  -- Sharing preprocessing must leave all three questions independent.
+  let r ← comparePrograms only42 only42 { settings with steps := 1000, equivalence := true }
+  verdict r "bounded_equivalent"
+  expect r ["queries", "acceptance_preserved"] "valid"
+  expect r ["queries", "reverse_acceptance_preserved"] "valid"
+  expect r ["queries", "old_rejected"] "falsified"
   expect (← dataField (← field r ["old_acceptance_witness", "input"]) [2, 1, 0]) ["int"] (42 : Int)
   -- V3 still requires unit, including in bounded mode.
   let r ← comparePrograms "(lam c (con integer 1))" accept settings

@@ -400,12 +400,32 @@ private def convertedQuery (c : Config) (conversion : ContextConversion) (query 
       (mkApp2 (mkConst ``Acceptance.Observation.Regression) first second)
   return mkApp2 (mkConst ``Acceptance.Observation.Preserved) first second
 
+private def validatorBody (c : Config) (query : Query) (programs : Array Expr) (args : Expr) :
+    MetaM Expr := do
+  let (cpu, memory) := c.budget.getD (0, 0)
+  if let some conversion := c.newContext then
+    return ← convertedQuery c conversion query programs args cpu memory
+  let sides := if c.versionedArguments then query.sides else #[0]
+  let limits := #[mkRawNatLit cpu, mkRawNatLit memory] ++ sides.map (toExpr ∘ c.isV3)
+  return mkAppN (mkConst query.declaration) (#[args] ++ query.sides.map (programs[·]!) ++
+    limits ++ #[toExpr c.bounded, toExpr c.budget.isSome, mkRawNatLit c.steps])
+
+private def validatorPredicate (c : Config) (property : Expr → MetaM Expr) : MetaM Expr := do
+  Meta.withLocalDeclD `args (mkApp (mkConst ``List [.zero])
+      (mkConst ``PlutusCore.UPLC.Term.Term)) fun args => do
+    let body ← property args
+    let valid := validityExpr c args
+    let premise ← Meta.mkEq valid (toExpr true)
+    -- Establish ledger validity before specializing either script. In particular,
+    -- invalid zero-input frames must not expand the symbolic CEK execution.
+    let guarded ← mkArrow premise body
+    Meta.mkLambdaFVars #[args] guarded
+
 /-- Construct the per-argument property independently of context enumeration. -/
 def queryPredicate (c : Config) (query : Query) (programs : Array Expr) : MetaM Expr := do
   let (cpu, memory) := c.budget.getD (0, 0)
-  let sides := if c.versionedArguments then query.sides else #[0]
-  let limits := #[mkRawNatLit cpu, mkRawNatLit memory] ++ sides.map (toExpr ∘ c.isV3)
   if c.mode == "function" then
+    let limits := #[mkRawNatLit cpu, mkRawNatLit memory, toExpr (c.isV3 0)]
     let .ok kinds := FunctionInput.parse c.inputs | throwError "Invalid function signature"
     if let some spec := c.mapping then
       return ← FunctionInput.withInputs kinds fun xs => do
@@ -416,18 +436,7 @@ def queryPredicate (c : Config) (query : Query) (programs : Array Expr) : MetaM 
     return ← FunctionInput.quantify kinds fun args =>
       mkAppN (mkConst query.declaration) (#[args] ++ query.sides.map (programs[·]!) ++
         limits ++ #[toExpr c.budget.isSome, mkRawNatLit c.steps])
-  Meta.withLocalDeclD `args (mkApp (mkConst ``List [.zero])
-      (mkConst ``PlutusCore.UPLC.Term.Term)) fun args => do
-    let body ← if let some conversion := c.newContext then
-        convertedQuery c conversion query programs args cpu memory
-      else pure (mkAppN (mkConst query.declaration) (#[args] ++ query.sides.map (programs[·]!) ++
-        limits ++ #[toExpr c.bounded, toExpr c.budget.isSome, mkRawNatLit c.steps]))
-    let valid := validityExpr c args
-    let premise ← Meta.mkEq valid (toExpr true)
-    -- Establish ledger validity before specializing either script. In particular,
-    -- invalid zero-input frames must not expand the symbolic CEK execution.
-    let guarded ← mkArrow premise body
-    Meta.mkLambdaFVars #[args] guarded
+  validatorPredicate c (validatorBody c query programs)
 
 private def applyPredicate (c : Config) (predicate : Expr)
     (datum redeemer : Option Expr := none) : MetaM Expr := do
@@ -440,6 +449,32 @@ private def applyPredicate (c : Config) (predicate : Expr)
 
 def queryProposition (c : Config) (query : Query) (programs : Array Expr) : MetaM Expr := do
   applyPredicate c (← queryPredicate c query programs)
+
+/-- Optimize each valid transaction once with independent Boolean switches.
+    Selecting just one switch recovers that query, even when another property
+    is false. Keep the switches free during optimization so a universal
+    quantifier cannot be simplified away before specialization. -/
+private def sharedQueries (c : Config) (programs : Array Expr)
+    (plan : Array (QueryId × Name)) : MetaM (QueryId → Option Expr) := do
+  let selected := plan.filter fun (id, _) =>
+    id == .preserved || id == .reversePreserved || id == .oldRejected
+  if selected.size < 2 then return fun _ => none
+  let switches := selected.map fun (id, _) => (Name.mkSimple id.name, mkConst ``Bool)
+  Meta.withLocalDeclsDND switches fun flags => do
+    let predicate ← validatorPredicate c fun args => do
+      let mut clauses := #[]
+      for (id, decl) in selected, flag in flags do
+        let body ← validatorBody c (id.query decl) programs args
+        let disabled ← Meta.mkEq flag (toExpr false)
+        clauses := clauses.push (mkApp2 (mkConst ``Or) body disabled)
+      return mkAndN clauses.toList
+    let optimized ← Solver.optimizeShared (← applyPredicate c predicate)
+    let template := optimized.abstract flags
+    if template.hasFVar || template.hasMVar then return fun _ => none
+    return fun id =>
+      if selected.any (·.1 == id) then
+        some (template.instantiateRev (selected.map fun (key, _) => toExpr (key == id)))
+      else none
 
 def report (verdict explanation : String) (fields : List (String × Json) := []) : Json :=
   Json.mkObj ([("verdict", toJson verdict), ("explanation", toJson explanation)] ++ fields)
@@ -871,6 +906,7 @@ def solve (env : Environment) (c : Config) (oldProgram newProgram : PlutusCore.U
       if let some ref := checkedResults then ref.set dispatchResults
       return (dispatchResults.map (·.getD .Undetermined), oldAcceptanceModel)
     let mut results := #[]
+    let mut shared : QueryId → Option Expr := fun _ => none
     let proved := comparisonsProved c plan
     for (id, declaration) in plan do
       let query := id.query declaration
@@ -902,7 +938,13 @@ def solve (env : Environment) (c : Config) (oldProgram newProgram : PlutusCore.U
         | none => do
             observer.log s!"Starting: {id.description} [{id.name}]"
             observer.reportPhase "preprocessing" (some query.name)
-            let proposition ← queryProposition c query programs
+            -- Strict comparisons can retain paused executions. Keep their original
+            -- queries and solver naming, and let dispatch reuse its own evidence.
+            if id == .preserved && c.bounded && !c.splitDispatch then
+              shared ← sharedQueries c programs plan
+            let proposition ← match shared id with
+              | some goal => pure goal
+              | none => queryProposition c query programs
             Solver.runQuery proposition id.name c.timeout (id != .newRejected)
               diagnostics observer c.solverJobs c.solverSeed
       if let some ref := checkedResults then ref.modify (·.push (some primary))

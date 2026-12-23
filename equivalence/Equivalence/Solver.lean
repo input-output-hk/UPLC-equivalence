@@ -66,6 +66,15 @@ private def registerByteStringGuard : Blaster.Optimize.TranslateEnvT Unit := do
     (mkSimpleSmtAppN (mkReservedSymbol "str.in_re") #[smtSimpleVarId x, bytes])
   discard <| updateFunInstCache f.expr symbol
 
+/-- Retain only the optimized expression. Context-dependent rewrites and
+    solver state must stay local to each subsequent query. -/
+def optimizeShared (goal : Expr) : MetaM Expr := do
+  let env := { (default : Blaster.Optimize.TranslateEnv) with
+    optEnv.options.solverOptions.onlyOptimize := true
+    optEnv.options.solverOptions.reconstructProofs := false }
+  let ((_, optimized), _) ← (Blaster.Smt.Translate.main goal (logUndetermined := false)).run env
+  return optimized
+
 open Blaster.Smt Blaster.Optimize in
 /-- Share the translation between the CLI and exported Lean queries. The CLI
     collects commands for the portfolio. Exports use Blaster's own process. -/

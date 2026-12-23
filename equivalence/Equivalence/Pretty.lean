@@ -210,8 +210,13 @@ def counterexample (validator : Bool) (witness : Json) : String := Id.run do
     lines := lines ++ ["  Direction: " ++ (if direction == "old_to_new" then "OLD → NEW"
       else if direction == "new_to_old" then "NEW → OLD" else direction)]
   for name in ["old", "new"] do
+    if !validator then
+      if let some args := (field witness "arguments").bind (field · name) then
+        lines := lines ++ ["  " ++ name.toUpper ++ " arguments: " ++ raw args]
     if let some result := field witness name then
       lines := lines ++ ["  " ++ name.toUpper ++ ": " ++ resultText result]
+    if let some mapped := (field witness "mapped_results").bind (field · name) then
+      lines := lines ++ ["  " ++ name.toUpper ++ " mapped result: " ++ raw mapped]
   if let .ok replayed := witness.getObjValAs? Bool "replayed" then
     lines := lines ++ ["  Replay: " ++ if replayed then "confirmed" else "unconfirmed"]
   if let some validity := field witness "ledger_validity" then

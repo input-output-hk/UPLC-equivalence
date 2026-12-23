@@ -48,12 +48,12 @@ opaque isByteString (s : String) : Bool := s.data.all (fun c => c.toNat < 256)
 private def binder (i : Nat) : String := s!"input{i}"
 
 /-- Each position has an independent binder, even for repeated types. -/
-def quantify (kinds : List Kind) (body : Expr → Expr) : MetaM Expr :=
+def withInputs (kinds : List Kind) (body : Array Expr → MetaM Expr) : MetaM Expr :=
   go kinds #[] #[]
 where
   go : List Kind → Array Expr → Array Expr → MetaM Expr
     | [], args, guards => do
-      let goal := body (← Meta.mkListLit (mkConst ``Term) args.toList)
+      let goal ← body args
       guards.foldrM (fun guard rest => mkArrow guard rest) goal
     | k :: ks, args, guards =>
       Meta.withLocalDeclD (.mkSimple (binder args.size)) (mkConst k.typeName) fun x => do
@@ -61,7 +61,27 @@ where
           let valid := mkApp (mkConst ``isByteString) (mkApp (mkConst ``ByteString.data) x)
           pure (guards.push (← Meta.mkEq valid (toExpr true)))
         else pure guards
-        Meta.mkForallFVars #[x] (← go ks (args.push (k.argument x)) guards)
+        Meta.mkForallFVars #[x] (← go ks (args.push x) guards)
+
+def quantify (kinds : List Kind) (body : Expr → Expr) : MetaM Expr :=
+  withInputs kinds fun xs => do
+    let args := (kinds.zip xs.toList).map fun (k, x) => k.argument x
+    return body (← Meta.mkListLit (mkConst ``Term) args)
+
+def tuple : List Expr → MetaM Expr
+  | [] => throwError "Expected at least one function input"
+  | [x] => pure x
+  | x :: xs => do Meta.mkAppM ``Prod.mk #[x, ← tuple xs]
+
+def concreteInput (kinds : List Kind) (values : List Const) : MetaM Expr := do
+  tuple (← (kinds.zip values).mapM fun
+    | (.natural, .Integer n) => pure (toExpr n.toNat)
+    | (_, .Integer n) => pure (toExpr n)
+    | (_, .Bool b) => pure (toExpr b)
+    | (_, .String s) => pure (toExpr s)
+    | (_, .ByteString b) => pure (toExpr b)
+    | (_, .Data d) => pure (toExpr d)
+    | _ => throwError "Unsupported function input")
 
 private def Kind.defaultValue : Kind → Const
   | .integer | .natural => .Integer 0
@@ -83,13 +103,27 @@ private def Kind.decode (k : Kind) (binding : String) : Option Const := do
     return .String s
   | .data => return .Data (← PlutusCore.Smt.Model.dataBinding binding).2
 
-private def valueJson : Const → Json
+def valueJson : Const → Json
   | .Integer n => toJson n
   | .Bool b => toJson b
   | .ByteString b => toJson (reprStr b)
   | .String s => toJson s
   | .Data d => PlutusCore.Data.toDetailedJson d
-  | _ => unreachable!
+  | other => toJson (reprStr other)
+
+/-- Mappings can change argument and result types independently of --inputs. -/
+def constantJson (c : Const) : Json :=
+  let kind := match c with
+    | .Integer _ => "integer"
+    | .Bool _ => "bool"
+    | .ByteString _ => "bytestring"
+    | .String _ => "string"
+    | .Data _ => "data"
+    | .Unit => "unit"
+    | _ => "other"
+  Json.mkObj [("kind", toJson kind), ("value", match c with
+    | .Unit => Json.null
+    | _ => valueJson c)]
 
 def arguments (values : List Const) : List Term × Json :=
   (values.map Term.Const, match values with

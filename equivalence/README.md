@@ -79,6 +79,7 @@ so comparisons under execution budgets can differ from uncosted comparisons.
 | `--format-new FORMAT` | Shared format | Override NEW's encoding. |
 | `--validator-old ID_OR_TITLE` | Sole compiled validator | Select OLD’s blueprint entry by ID or exact title. |
 | `--validator-new ID_OR_TITLE` | Sole compiled validator | Select NEW’s blueprint entry by ID or exact title. |
+| `--mapping MODULE DEFINITION` | None | Map shared function inputs and compare decoded outputs. |
 | `--inputs DOMAIN` | `valid-context` for validators; `integer` for functions | Select the input domain. `--input` is an alias. |
 
 Supported formats: `textual`, `flat`, `flat_hex`, `single_cbor_hex`,
@@ -102,7 +103,7 @@ lake exe uplc_equiv old/plutus.json new/plutus.json \
 ```
 
 In function mode, pass a comma-separated list of types in application order.
-The default is one `integer`. Both programs receive the same arguments. Each
+The default is one `integer`. Without a mapping, both programs receive the same arguments. Each
 position varies independently, even when two positions have the same type.
 
 ```sh
@@ -132,6 +133,73 @@ difference only after executing both programs on the concrete arguments.
 `--inputs data,data,data` supplies three independent values. For V2 spending scripts, use
 `--mode validator --language PlutusV2` to supply a datum, redeemer and context
 from the same ledger-valid spend.
+
+### Function input and output mappings
+
+Use `--mapping MODULE DEFINITION` to compare functions that use different
+argument lists or result encodings. Suppose both functions calculate the
+balance after a withdrawal. OLD takes two raw integers and returns a raw
+integer. NEW takes a single Data constructor containing both amounts and
+returns a Data integer. Use `natural` for both amounts and `valid` to rule
+out withdrawals larger than the balance. Put the following in `Amounts.lean`.
+
+```lean
+import Equivalence.Mapping
+
+def amounts : Equivalence.Mapping (Nat × Nat) Int where
+  valid := fun (balance, withdrawal) => withdrawal <= balance
+  inputOld := fun (balance, withdrawal) => [.Integer balance, .Integer withdrawal]
+  inputNew := fun (balance, withdrawal) => [.Data (.Constr 0 [.I balance, .I withdrawal])]
+  outputOld := fun _ c => match c with
+    | .Integer n => some n
+    | _ => none
+  outputNew := fun _ c => match c with
+    | .Data (.I n) => some n
+    | _ => none
+```
+
+```sh
+lake build
+lake env lean -o .lake/build/lib/lean/Amounts.olean Amounts.lean
+lake exe uplc_equiv old.uplc new.uplc --mode function --inputs natural,natural \
+  --mapping Amounts amounts
+```
+
+The signature describes the shared input. Use `Int`, `Nat`, `Bool`,
+`PlutusCore.ByteString.ByteString`, `String` or `PlutusCore.Data.Data` for one
+value and a tuple in signature order for several. The optional `valid` predicate
+defaults to true. A successful check only covers inputs that satisfy it.
+The checker does not test whether this domain is nonempty.
+
+Each input mapping returns a list of UPLC constants in application order.
+Native replay supports integer, bool, string, bytestring, unit and Data
+arguments. Function replay rejects mapped byte strings containing characters
+above U+00FF, including byte strings nested in Data. Each output mapping
+receives the shared input and the normalized returned constant.
+Choose a common Lean type with `DecidableEq` that Blaster
+can reason about. For unchanged outputs, `Equivalence.Mapping.inputs old new`
+takes just the two input mappings and compares normalized constants.
+
+When both functions return constants, both decoders must return `some` for
+the comparison to succeed. A decoding failure alone gives an inconclusive
+result, even if both decoders fail. Errors and limits follow the ordinary
+function rules. Mapped checks skip shortcuts based on identical programs or
+execution states because the two output mappings can differ.
+
+Counterexamples show the shared `input`, each side’s `arguments`, raw `old`
+and `new` outcomes and, when both constants decode, `mapped_results`.
+Mapped arguments and results of type `Const` carry a `kind` and a `value`.
+For example, `{"kind":"string","value":"#ff"}` is text and
+`{"kind":"bytestring","value":"#ff"}` is a single byte.
+For complex constants such as pairs and lists, `kind` identifies the type
+and `value` contains a Lean expression as text. The report's `check` field
+describes equality or preservation of decoded results. A model that
+cannot be confirmed by replay appears under `diagnostic_counterexample`.
+If output decoding fails, this diagnostic includes the concrete input,
+both argument lists and the raw outcomes alongside the model and reason.
+Use transparent Lean definitions for mappings. The checker reduces them
+during replay and imports the module in `--emit-lean` exports. Mappings
+cannot be combined with `--split-dispatch` or `--emit-assurance`.
 
 ## Validator inputs
 

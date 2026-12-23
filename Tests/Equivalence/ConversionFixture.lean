@@ -13,6 +13,9 @@ def dollarsToCents : _root_.Equivalence.Context.Converter :=
 def invalid : _root_.Equivalence.Context.Converter := fun ctx =>
   { ctx with scriptContextTxInfo := { ctx.scriptContextTxInfo with txInfoInputs := [] } }
 
+def invalidWithNonByte : _root_.Equivalence.Context.Converter := fun ctx =>
+  { invalid ctx with scriptContextRedeemer := .B ⟨"Ā"⟩ }
+
 @[implemented_by invalid]
 def overridden : _root_.Equivalence.Context.Converter := id
 

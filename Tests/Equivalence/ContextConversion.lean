@@ -91,6 +91,15 @@ private def compareV3 (declaration : Name) (redeemer : Option PlutusCore.Data.Da
     new := script } 30
 
 #eval show IO Unit from do
+  -- The empty input list rejects NEW even when the converted redeemer contains a non-byte.
+  let report ← compareV3 `Tests.Equivalence.ConversionFixture.invalidWithNonByte
+  verdict report "bounded_regression"
+  let w ← witness report
+  expect w ["new_context_valid"] false
+  expect w ["new", "kind"] "invalid_context"
+  expect w ["old", "accepts"] true
+
+#eval show IO Unit from do
   let report ← compareV3 `Tests.Equivalence.ConversionFixture.wrapRedeemer
   verdict report "bounded_preserved"
   expect report ["old_acceptance_witness", "new_context_valid"] true

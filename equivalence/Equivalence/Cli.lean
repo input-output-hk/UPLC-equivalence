@@ -74,6 +74,7 @@ Function mode
   budget is inconclusive.
   With --bounded, NEW must preserve each constant OLD returns within the limits.
 
+  --mapping MODULE DEFINITION        Map arguments and results using Lean
   --inputs TYPE[,TYPE...]            Argument types in order (default integer)
 
   Choose from integer, natural, bool, bytestring, string and data.
@@ -175,8 +176,8 @@ private def inferFormat (path : String) : Option String :=
   else if path.endsWith ".json" then some "blueprint"
   else none
 
-private def converterName (value : String) : Except String Name := do
-  let error := s!"--map-context-new expects a Lean module and declaration name, got '{value}'"
+private def declarationName (option value : String) : Except String Name := do
+  let error := s!"{option} expects a Lean module and declaration name, got '{value}'"
   let parts := Syntax.splitNameLit value.toSubstring
   if parts.isEmpty then throw error
   parts.foldlM (init := .anonymous) fun name part =>
@@ -196,8 +197,9 @@ def parse (c : Config) : List String → Except String Config
     if c.mode == "function" && c.maximaSpecified then
       throw "transaction count limits are validator options"
     c.toConfig.validate
-    if c.emitAssurance.isSome && c.newContext.isSome then
-      throw "--emit-assurance cannot be combined with --map-context-new"
+    if c.emitAssurance.isSome && c.toConfig.leanDeclaration.isSome then
+      let option := if c.mapping.isSome then "--mapping" else "--map-context-new"
+      throw s!"--emit-assurance cannot be combined with {option}"
     for f in [c.format, c.oldFormat.getD c.format, c.newFormat.getD c.format] do
       unless formats.contains f do throw s!"unsupported format: {f}"
     if c.oldValidator.isSome && c.oldFormat.getD c.format != "blueprint" then
@@ -211,10 +213,12 @@ def parse (c : Config) : List String → Except String Config
   | "--bounded" :: rest => parse { c with bounded := true } rest
   | "--mode" :: v :: rest => parse { c with mode := v } rest
   | "--purpose" :: v :: rest => parse { c with purpose := v } rest
-  | "--map-context-new" :: module :: declaration :: rest => do
-    let conversion : Checker.ContextConversion :=
-      { module := ← converterName module, declaration := ← converterName declaration }
-    parse { c with newContext := some conversion } rest
+  | option@"--mapping" :: module :: declaration :: rest
+  | option@"--map-context-new" :: module :: declaration :: rest => do
+    let spec : Checker.LeanDeclaration :=
+      { module := ← declarationName option module, declaration := ← declarationName option declaration }
+    if option == "--mapping" then parse { c with mapping := some spec } rest
+    else parse { c with newContext := some spec } rest
   | "--steps" :: v :: rest => do parse { c with steps := ← natOption "--steps" v true } rest
   | "--equivalence" :: rest => parse { c with equivalence := true } rest
   | "--budget" :: cpu :: memory :: rest => do
@@ -392,12 +396,12 @@ private def sourceHeader (c : Config) (oldInput newInput : AssuranceExport.Input
   let old ← scriptDecl (c.toConfig.languageFor 0) oldInput
   let new ← scriptDecl (c.toConfig.languageFor 1) newInput
   let (solver, _) := exportSolver c
-  let converter := (c.newContext.map fun conversion =>
-    let moduleName := Name.toStringWithSep "." true conversion.module (fun _ => true)
+  let userImport := (c.toConfig.leanDeclaration.map fun spec =>
+    let moduleName := Name.toStringWithSep "." true spec.module (fun _ => true)
     s!"import {moduleName}\n").getD ""
   return fun namespaceName =>
     "import Equivalence.Queries\nimport Equivalence.ValidContext\nimport " ++ solver ++ "\n" ++
-    converter ++ "open Equivalence.Queries\n" ++ old (namespaceName ++ `old) ++ new (namespaceName ++ `new)
+    userImport ++ "open Equivalence.Queries\n" ++ old (namespaceName ++ `old) ++ new (namespaceName ++ `new)
 
 /-- Replace the directory entry so a hard link cannot redirect the write into an input script. -/
 private def writeLeanExport (path : FilePath) (source : String) : IO Unit := do
@@ -429,7 +433,7 @@ private def emitSource (env : Environment) (c : Config) (header : Name → Strin
     (checkedResults : Array (Option Blaster.Smt.Result) := #[])
     (diagnostics : Json := .null) : IO Unit := do
   let some file := c.emitLean | return
-  if c.newContext.isSome then
+  if c.toConfig.leanDeclaration.isSome then
     checkLeanExportPath file (loadedModuleFiles env) "a Lean module input"
   -- A subset countermodel falsifies the original property, but the original
   -- unspecialized solver need not reproduce that result within the same timeout.
@@ -554,7 +558,7 @@ def run (c : Config) : IO Json := do
     progress "Starting: exporting checked Lean queries"
     reportPhase "exporting"
     emitSource env c header results ((result.getObjVal? "query_diagnostics").toOption.getD .null)
-  if c.emitLean.isSome && c.mode == "function" && decide (oldProgram = newProgram) then
+  if c.emitLean.isSome && c.mode == "function" && c.mapping.isNone && decide (oldProgram = newProgram) then
     progress "Starting: exporting program-identity proof"
     reportPhase "exporting"
     emitIdenticalSource c header
@@ -699,6 +703,10 @@ def printReport (json : Bool) (r : Json) : IO Unit := do
             for condition in exclusions do IO.println s!"    {condition}"
     if let .ok witness := r.getObjVal? "counterexample" then
       IO.println <| Pretty.counterexample ((r.getObjValAs? String "mode").toOption == some "validator") witness
+    if (r.getObjVal? "mapping").isOk then
+      if let .ok diagnostic := r.getObjVal? "diagnostic_counterexample" then
+        if let .ok reason := diagnostic.getObjValAs? String "reason" then
+          IO.println s!"Mapped replay: {reason}"
     if (r.getObjVal? "old_acceptance_witness").isOk then
       IO.println "OLD acceptance: confirmed by native replay (input available with --json)"
 

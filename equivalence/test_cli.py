@@ -717,6 +717,143 @@ class CheckerProcess(unittest.TestCase):
             self.assertNotIn('broken pipe', report['explanation'])
             self.assert_portfolio_stopped(directory, 2)
 
+    def test_function_mapping_replay_and_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            module = directory / "Encodings.lean"
+            module.write_text("""import Equivalence.Mapping
+open Equivalence
+def encoded : Mapping (Int × Bool) Int where
+  valid := fun (n, b) => b && n > 3
+  inputOld := fun (n, _) => [.Integer n]
+  inputNew := fun (n, _) => [.Data (.I (n + 1))]
+  outputOld := fun _ c => match c with
+    | .Integer n => some n
+    | _ => none
+  outputNew := fun _ c => match c with
+    | .Data (.I n) => some (n - 1)
+    | _ => none
+def broken : Mapping (Int × Bool) Int := { encoded with
+  outputNew := fun _ c => match c with
+    | .Data (.I n) => some n
+    | _ => none }
+def undecodable : Mapping (Int × Bool) Int := { encoded with
+  outputOld := fun _ _ => none, outputNew := fun _ _ => none }
+def extra : Mapping Int PlutusCore.UPLC.Term.Const :=
+  Mapping.inputs (fun _ => []) (fun n => [.Integer n])
+def invalidBytes : Mapping Int PlutusCore.UPLC.Term.Const :=
+  Mapping.inputs (fun _ => [.ByteString ⟨"Ā"⟩]) (fun _ => [.ByteString ⟨"\\x00"⟩])
+def invalidNestedBytes : Mapping Int PlutusCore.UPLC.Term.Const :=
+  Mapping.inputs (fun _ => [.Data (.List [.B ⟨"\\x00"⟩])]) (fun _ => [.Data (.List [.B ⟨"Ā"⟩])])
+def validBytes : Mapping Int PlutusCore.UPLC.Term.Const :=
+  Mapping.inputs (fun _ => [.ByteString ⟨"ÿ"⟩]) (fun _ => [.ByteString ⟨"\\x00"⟩])
+def distinctTypes : Mapping Int PlutusCore.UPLC.Term.Const :=
+  Mapping.inputs (fun _ => [.String "#ff"]) (fun _ => [.ByteString ⟨"ÿ"⟩])
+def complexResults : Mapping Int PlutusCore.UPLC.Term.Const := { distinctTypes with
+  outputOld := fun _ c => some (.Pair (c, .Unit))
+  outputNew := fun _ c => some (.ConstList (.AtomicType .TypeByteString) [c]) }
+opaque hidden : Int × Bool → Bool := fun _ => true
+def opaqueGuard : Mapping (Int × Bool) Int := { encoded with valid := hidden }
+@[implemented_by encoded]
+def overridden : Mapping (Int × Bool) Int := broken
+""")
+            env = dict(os.environ)
+            env["LEAN_PATH"] = os.pathsep.join(filter(None, (str(directory), env.get("LEAN_PATH"))))
+
+            def lean(*args):
+                result = subprocess.run(["lake", "env", "lean", *args], cwd=ROOT, env=env,
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            lean(f"--root={directory}", "-o", str(module.with_suffix(".olean")), str(module))
+            script = directory / "identity.uplc"
+            script.write_text("(program 1.0.0 (lam x x))")
+            emitted = directory / "comparison.lean"
+
+            def check(name, code, *options, inputs="integer,bool"):
+                result = subprocess.run(
+                    [str(CLI), str(script), str(script), "--mode", "function", "--inputs", inputs,
+                     "--mapping", module.stem, name, "--json", *options],
+                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                return json.loads(result.stdout)
+
+            olean = module.with_suffix(".olean")
+            link = directory / "mapping-link.lean"
+            link.symlink_to(olean)
+            for output in (module, olean, link):
+                with self.subTest(output=output.name):
+                    original = output.read_bytes()
+                    error = check("encoded", 3, "--emit-lean", str(output))
+                    self.assertIn("--emit-lean would overwrite a Lean module input", error["explanation"])
+                    self.assertEqual(output.read_bytes(), original)
+                    self.assertTrue(link.is_symlink())
+
+            # The same script can behave differently under asymmetric mappings.
+            encoded = check("encoded", 0)
+            self.assertEqual(encoded["verdict"], "equivalent")
+            self.assertEqual(encoded["check"], "function outcome and decoded result equality")
+            report = check("broken", 1, "--emit-lean", str(emitted))
+            self.assertEqual(report["verdict"], "inequivalent")
+            witness = report["counterexample"]
+            n, flag = witness["input"]
+            self.assertTrue(flag and n > 3)
+            self.assertEqual(witness["arguments"], {
+                "old": [{"kind": "integer", "value": n}],
+                "new": [{"kind": "data", "value": {"int": n + 1}}]})
+            self.assertEqual(witness["mapped_results"], {"old": n, "new": n + 1})
+            self.assertTrue(witness["replayed"])
+            # Both mapping modes must use the Lean definition during replay.
+            self.assertTrue(check("overridden", 1)["counterexample"]["replayed"])
+            self.assertIn("no transparent Lean definition", check("opaqueGuard", 3)["explanation"])
+            self.assertIn("solve-result: 1", emitted.read_text())
+            lean(str(emitted))
+            report = check("undecodable", 2)
+            self.assertEqual(report["verdict"], "inconclusive")
+            self.assertNotIn("counterexample", report)
+            diagnostic = report["diagnostic_counterexample"]
+            self.assertFalse(diagnostic["replayed"])
+            self.assertIn("decode", diagnostic["reason"])
+            self.assertIn("model", diagnostic)
+            n, flag = diagnostic["input"]
+            self.assertTrue(flag and n > 3)
+            self.assertEqual(diagnostic["arguments"], {
+                "old": [{"kind": "integer", "value": n}],
+                "new": [{"kind": "data", "value": {"int": n + 1}}]})
+            self.assertEqual(diagnostic["old"]["result"], {"kind": "integer", "value": n})
+            self.assertEqual(diagnostic["new"]["kind"], "success")
+            self.assertIn(f"I {n + 1}", diagnostic["new"]["result"]["value"])
+            self.assertNotIn("mapped_results", diagnostic)
+            for name in ("invalidBytes", "invalidNestedBytes"):
+                with self.subTest(mapping=name):
+                    report = check(name, 2, inputs="integer")
+                    self.assertEqual(report["verdict"], "inconclusive")
+                    self.assertNotIn("counterexample", report)
+                    self.assertIn("byte range", report["diagnostic_counterexample"]["reason"])
+            valid = check("validBytes", 1, inputs="integer")["counterexample"]
+            byte = {"kind": "bytestring", "value": "#ff"}
+            self.assertEqual(valid["arguments"], {
+                "old": [byte], "new": [{"kind": "bytestring", "value": "#00"}]})
+            distinct = check("distinctTypes", 1, inputs="integer")["counterexample"]
+            string = {"kind": "string", "value": "#ff"}
+            self.assertEqual(distinct["arguments"], {"old": [string], "new": [byte]})
+            self.assertEqual(distinct["mapped_results"], {"old": string, "new": byte})
+            complex_witness = check("complexResults", 1, inputs="integer")["counterexample"]
+            for side, kind in (("old", "pair"), ("new", "list")):
+                mapped = complex_witness["mapped_results"][side]
+                self.assertEqual(mapped["kind"], kind)
+                self.assertIsInstance(mapped["value"], str)
+                self.assertTrue(mapped["value"])
+            self.assertIn("match --inputs", check("encoded", 3, inputs="integer")["explanation"])
+            self.assertIn("--split-dispatch", check("encoded", 3, "--split-dispatch")["explanation"])
+            preserved = check("extra", 0, "--bounded", inputs="integer")
+            self.assertEqual(preserved["verdict"], "bounded_preserved")
+            self.assertEqual(preserved["check"], "NEW preserves OLD's decoded results within supplied limits")
+            symmetric = check("extra", 1, "--bounded", "--equivalence", inputs="integer")
+            self.assertEqual(symmetric["verdict"], "bounded_inequivalent")
+            self.assertEqual(symmetric["check"],
+                             "equal decoded results or no constant on either side within supplied limits")
+
     def test_function_mixed_inputs_replay_and_export(self):
         with tempfile.TemporaryDirectory() as directory:
             old, new, emitted = (Path(directory) / name for name in ("old.uplc", "new.uplc", "check.lean"))

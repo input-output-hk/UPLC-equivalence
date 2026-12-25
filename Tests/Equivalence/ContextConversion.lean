@@ -78,21 +78,24 @@ private def compare (convert : Option _root_.Equivalence.Checker.ContextConversi
   unless after.scriptContextTxInfo.txInfoRedeemers == [(earlier, .I 1), (current, wrapped), (later, .I 2)] do
     throw (IO.userError "Expected the redeemer entries on either side of the current entry to stay intact")
 
-private def compareV3 (declaration : Name) (redeemer : Option PlutusCore.Data.Data := none) : IO Json :=
+private def compareV3 (declaration : Name) (redeemer datum : Option PlutusCore.Data.Data := none) : IO Json :=
   let script : _root_.EquivalenceTest.Protocol.Script :=
     { source := "(program 1.1.0 (lam c (con unit ())))", format := "textual" }
   runRequest {
     options := {
       bounded := true, steps := 100, timeout := 15
       maxInputs := 1, maxOutputs := 0, maxSigners := 0
-      redeemer
+      redeemer, datum
       newContext := some (converter declaration) }
     old := script
     new := script } 30
 
 #eval show IO Unit from do
-  -- The empty input list rejects NEW even when the converted redeemer contains a non-byte.
+  -- Neither validator inspects the datum or redeemer. Fix both so Z3 only
+  -- needs to find a valid transaction. The converter clears the inputs and
+  -- replaces the redeemer with a non-byte, which replay must preserve.
   let report ← compareV3 `Tests.Equivalence.ConversionFixture.invalidWithNonByte
+    (redeemer := some (.I 7)) (datum := some (.I 0))
   verdict report "bounded_regression"
   let w ← witness report
   expect w ["new_context_valid"] false
